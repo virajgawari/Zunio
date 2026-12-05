@@ -1,0 +1,267 @@
+"""Agent 3: Qualifier & Slot-Booking (docs/AGENTS_SPEC.md)."""
+
+from __future__ import annotations
+
+import json
+
+from app.agents.schemas import (
+    BookingInput,
+    BookingOutput,
+    LanguageCode,
+    ServiceIntakeRule,
+    TimeSlot,
+)
+from app.services.llm_client import LLMResult, MultiProviderLLMClient, get_llm_client
+
+WILDCARD_SERVICE_KEYWORDS = frozenset({"*", "all", "all services", "any", "any service"})
+
+INTAKE_PROMPT_PREFIX: dict[LanguageCode, str] = {
+    "en": "Before I confirm your appointment, could you quickly let me know:",
+    "hi": "आपकी अपॉइंटमेंट कन्फर्म करने से पहले, कृपया यह बता दें:",
+    "mr": "तुमची अपॉइंटमेंट कन्फर्म करण्यापूर्वी, कृपया थोडक्यात सांगा:",
+    "hinglish": "Aapki appointment confirm karne se pehle, bas ek quick check:",
+}
+
+CONTACT_REQUIRED_REPLY: dict[LanguageCode, str] = {
+    "en": "Almost done! To confirm this slot, please share your name and mobile number so the team can reach you.",
+    "hi": "बस एक कदम बाकी है! यह स्लॉट कन्फर्म करने के लिए कृपया अपना नाम और मोबाइल नंबर बताएं, ताकि टीम आपसे संपर्क कर सके।",
+    "mr": "जवळजवळ झालं! हा स्लॉट कन्फर्म करण्यासाठी कृपया तुमचं नाव आणि मोबाईल नंबर सांगा, म्हणजे टीम तुमच्याशी संपर्क करू शकेल.",
+    "hinglish": "Bas ek step baaki hai! Yeh slot confirm karne ke liye apna naam aur mobile number share kar dijiye, taaki team aapse contact kar sake.",
+}
+
+BOOKING_SYSTEM_PROMPT = """You are Agent 3 (Qualifier & Slot-Booking) for a local service business WhatsApp assistant.
+Respond warmly and concisely in the customer's `detected_language`:
+- "en": clear, polite English
+- "hi": polite Hindi (Devanagari)
+- "mr": polite Marathi (Devanagari)
+- "hinglish": natural, polite Hinglish (Hindi in Latin script)
+
+RESPONSIBILITIES:
+1. Qualify missing details (`interested_service`, `customer_name`, preferred day/time).
+   - If the service is still unknown, set `action = "ask_details"`, `next_state = "QUALIFYING"`.
+2. Pre-Visit Safety & Intake Checks (`service_intake_rules`):
+   - Check if any rule in `service_intake_rules` applies to `interested_service` (matching keyword or wildcard like "All Services" / "*").
+   - Before confirming a booking (`action = "confirm_booking"`), EVERY required matching pre-visit safety/intake question MUST be answered by the customer in `message_text` or `recent_history`.
+   - If any required intake question is still unanswered, DO NOT confirm the booking yet: set `intake_complete = false`, politely ask the prerequisite question in `draft_reply` (you may still propose slots with `action = "propose_slots"` or ask details with `action = "ask_details"`).
+   - Once the customer answers the pre-visit question(s), set `intake_complete = true` and record a concise summary of their answer(s) in `intake_notes` (e.g., "First visit: Yes; Allergies: None").
+3. Propose up to 3 real open slots from `available_slots`:
+   - Set `action = "propose_slots"`, populate `newly_proposed_slots` with up to 3 exact items copied verbatim from `available_slots`, and set `next_state = "SLOT_PROPOSED"`.
+4. Confirm booking ONLY when the customer explicitly selects/confirms a slot present in `proposed_slots` or `available_slots` AND all required `service_intake_rules` are answered:
+   - Set `action = "confirm_booking"`, set `selected_slot` to the exact matching `TimeSlot`, set `next_state = "BOOKED"`.
+   - Extract `service_name`, `customer_name` (if provided), `intake_notes` (if intake rules applied), and `quoted_price` (ONLY if explicitly present in `service_chunks`; otherwise null).
+
+STRICT HARD RULES:
+- NEVER invent a time slot not present verbatim in `available_slots` or `proposed_slots`.
+- NEVER invent or estimate a price not present in `service_chunks`.
+- NEVER confirm a booking if a required matching pre-visit intake question has not been answered.
+- Cite every chunk UUID used from `service_chunks` in `cited_chunk_ids`.
+- If no open slots are available to propose or confirm, set `action = "escalate"` and `next_state = "ESCALATED"`, politely letting the customer know the team will confirm a slot shortly.
+"""
+
+
+def _slot_key(slot: TimeSlot) -> tuple[str, str]:
+    return (slot.start_iso.strip(), slot.end_iso.strip())
+
+
+def match_intake_rules(
+    rules: list[ServiceIntakeRule],
+    service_name: str | None,
+) -> list[ServiceIntakeRule]:
+    """Return intake rules applicable to the requested service (or wildcard rules)."""
+    if not rules:
+        return []
+    service_norm = (service_name or "").strip().lower()
+    matched: list[ServiceIntakeRule] = []
+    for rule in rules:
+        kw = rule.service_keyword.strip().lower()
+        if not kw:
+            continue
+        if kw in WILDCARD_SERVICE_KEYWORDS:
+            matched.append(rule)
+        elif service_norm and (kw in service_norm or service_norm in kw):
+            matched.append(rule)
+    return matched
+
+
+def _build_intake_followup_reply(
+    language: LanguageCode,
+    required_rules: list[ServiceIntakeRule],
+) -> str:
+    prefix = INTAKE_PROMPT_PREFIX.get(language, INTAKE_PROMPT_PREFIX["en"])
+    questions = " ".join(r.question.strip() for r in required_rules if r.question.strip())
+    return f"{prefix} {questions}".strip()
+
+
+def enforce_booking_hard_rules(payload: BookingInput, output: BookingOutput) -> BookingOutput:
+    """Deterministically enforce zero-invented-slot, pre-visit intake, and valid-citation rules."""
+    valid_chunk_ids = {c.chunk_id for c in payload.service_chunks}
+    filtered_citations = [cid for cid in output.cited_chunk_ids if cid in valid_chunk_ids]
+
+    allowed_slots_map: dict[tuple[str, str], TimeSlot] = {}
+    for slot in (*payload.proposed_slots, *payload.available_slots):
+        allowed_slots_map[_slot_key(slot)] = slot
+
+    valid_proposed: list[TimeSlot] = []
+    for slot in output.newly_proposed_slots:
+        key = _slot_key(slot)
+        if key in allowed_slots_map and allowed_slots_map[key] not in valid_proposed:
+            valid_proposed.append(allowed_slots_map[key])
+        if len(valid_proposed) == 3:
+            break
+
+    effective_service = output.service_name or payload.interested_service
+    matching_rules = match_intake_rules(payload.service_intake_rules, effective_service)
+    required_rules = [r for r in matching_rules if r.required]
+    cleaned_intake_notes = (output.intake_notes or "").strip() or None
+
+    # Validate confirm_booking: selected_slot MUST exist verbatim in allowed_slots_map
+    if output.action == "confirm_booking":
+        if output.selected_slot is None or _slot_key(output.selected_slot) not in allowed_slots_map:
+            if payload.available_slots:
+                fallback_slots = payload.available_slots[:3]
+                return output.model_copy(
+                    update={
+                        "action": "propose_slots",
+                        "selected_slot": None,
+                        "newly_proposed_slots": fallback_slots,
+                        "cited_chunk_ids": filtered_citations,
+                        "intake_notes": cleaned_intake_notes,
+                        "next_state": "SLOT_PROPOSED",
+                    }
+                )
+            return output.model_copy(
+                update={
+                    "action": "escalate",
+                    "selected_slot": None,
+                    "newly_proposed_slots": [],
+                    "cited_chunk_ids": filtered_citations,
+                    "intake_notes": cleaned_intake_notes,
+                    "next_state": "ESCALATED",
+                }
+            )
+
+        canonical_slot = allowed_slots_map[_slot_key(output.selected_slot)]
+
+        # Deterministic pre-visit intake gate: block confirmation if required rules lack answers
+        if required_rules and (not output.intake_complete or not cleaned_intake_notes):
+            retained_slots = payload.proposed_slots[:3] or [canonical_slot]
+            return output.model_copy(
+                update={
+                    "action": "propose_slots",
+                    "draft_reply": _build_intake_followup_reply(
+                        payload.detected_language, required_rules
+                    ),
+                    "selected_slot": None,
+                    "newly_proposed_slots": retained_slots,
+                    "intake_complete": False,
+                    "intake_notes": None,
+                    "cited_chunk_ids": filtered_citations,
+                    "next_state": "SLOT_PROPOSED",
+                }
+            )
+
+        # Deterministic contact gate (Task 7.2): the business must be able to reach the customer
+        effective_name = (output.customer_name or payload.customer_name or "").strip()
+        if payload.require_contact and (not effective_name or not payload.customer_contact_phone):
+            retained_slots = payload.proposed_slots[:3] or [canonical_slot]
+            return output.model_copy(
+                update={
+                    "action": "propose_slots",
+                    "draft_reply": CONTACT_REQUIRED_REPLY.get(
+                        payload.detected_language, CONTACT_REQUIRED_REPLY["en"]
+                    ),
+                    "selected_slot": None,
+                    "newly_proposed_slots": retained_slots,
+                    "intake_notes": cleaned_intake_notes,
+                    "needs_contact": True,
+                    "cited_chunk_ids": filtered_citations,
+                    "next_state": "SLOT_PROPOSED",
+                }
+            )
+
+        return output.model_copy(
+            update={
+                "selected_slot": canonical_slot,
+                "newly_proposed_slots": [],
+                "intake_complete": True,
+                "intake_notes": cleaned_intake_notes,
+                "cited_chunk_ids": filtered_citations,
+                "next_state": "BOOKED",
+            }
+        )
+
+    # Validate propose_slots: must have at least 1 valid slot
+    if output.action == "propose_slots":
+        if not valid_proposed:
+            if payload.available_slots:
+                valid_proposed = payload.available_slots[:3]
+            else:
+                return output.model_copy(
+                    update={
+                        "action": "escalate",
+                        "selected_slot": None,
+                        "newly_proposed_slots": [],
+                        "cited_chunk_ids": filtered_citations,
+                        "intake_notes": cleaned_intake_notes,
+                        "next_state": "ESCALATED",
+                    }
+                )
+        return output.model_copy(
+            update={
+                "selected_slot": None,
+                "newly_proposed_slots": valid_proposed,
+                "cited_chunk_ids": filtered_citations,
+                "intake_notes": cleaned_intake_notes,
+                "next_state": "SLOT_PROPOSED",
+            }
+        )
+
+    if output.action == "ask_details":
+        return output.model_copy(
+            update={
+                "selected_slot": None,
+                "newly_proposed_slots": [],
+                "cited_chunk_ids": filtered_citations,
+                "intake_notes": cleaned_intake_notes,
+                "next_state": "QUALIFYING",
+            }
+        )
+
+    return output.model_copy(
+        update={
+            "selected_slot": None,
+            "newly_proposed_slots": [],
+            "cited_chunk_ids": filtered_citations,
+            "intake_notes": cleaned_intake_notes,
+            "next_state": "ESCALATED",
+        }
+    )
+
+
+async def run_booking_agent(
+    payload: BookingInput,
+    *,
+    critic_feedback: str | None = None,
+    llm_client: MultiProviderLLMClient | None = None,
+) -> LLMResult[BookingOutput]:
+    """Run Agent 3 (Qualifier & Slot-Booking) on the reasoning model tier."""
+    client = llm_client or get_llm_client()
+    request_obj = payload.model_dump(mode="json")
+    if critic_feedback:
+        request_obj["critic_correction_instruction"] = critic_feedback
+
+    user_prompt = json.dumps(request_obj, ensure_ascii=False)
+    result = await client.generate_structured(
+        tier="reasoning",
+        system_prompt=BOOKING_SYSTEM_PROMPT,
+        user_prompt=user_prompt,
+        response_schema=BookingOutput,
+        temperature=0.1,
+    )
+    enforced = enforce_booking_hard_rules(payload, result.data)
+    return LLMResult(
+        data=enforced,
+        provider=result.provider,
+        model=result.model,
+        token_usage=result.token_usage,
+    )

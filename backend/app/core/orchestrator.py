@@ -1,0 +1,480 @@
+"""Deterministic Multi-Agent Orchestrator Pipeline (Agents 1 -> 2/3 -> 5)."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Literal
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agents.booking_agent import run_booking_agent
+from app.agents.critic_agent import run_critic_agent
+from app.agents.rag_agent import retrieve_tenant_chunks, run_rag_agent
+from app.agents.router_agent import run_router_agent
+from app.agents.schemas import (
+    BookingInput,
+    BookingOutput,
+    ChatTurn,
+    CriticInput,
+    CriticOutput,
+    GroundingChunk,
+    LanguageCode,
+    RagInput,
+    RagOutput,
+    RetrievedChunk,
+    RouterInput,
+    RouterOutput,
+    ServiceIntakeRule,
+    TimeSlot,
+)
+from app.core.models import (
+    Appointment,
+    AutomationMode,
+    Lead,
+    LeadState,
+    Message,
+    MessageDirection,
+    Tenant,
+)
+from app.core.phone import effective_contact_phone
+from app.core.state_machine import assert_billing_active, is_ai_paused, transition_lead
+from app.services.gcal import (
+    CalendarNotConnectedError,
+    GoogleCalendarService,
+    book_local_appointment,
+    find_local_available_slots,
+    resolve_service_duration,
+)
+from app.services.llm_client import MultiProviderLLMClient
+
+ChunkRetrieverFn = Callable[[AsyncSession, uuid.UUID, str], Awaitable[list[RetrievedChunk]]]
+EscalationHookFn = Callable[[Tenant, Lead, str], Awaitable[None]]
+
+ESCALATION_HANDOVER_REPLIES: dict[LanguageCode, str] = {
+    "en": "I have passed your request to our team. They will contact you shortly!",
+    "hi": "मैंने आपकी बात हमारी टीम तक पहुँचा दी है। वे जल्द ही आपसे संपर्क करेंगे!",
+    "mr": "मी तुमचा संदेश आमच्या टीमकडे पाठवला आहे. ते लवकरच तुमच्याशी संपर्क साधतील!",
+    "hinglish": "Maine aapki baat hamari team ko forward kar di hai. Woh aapse jaldi hi contact karenge!",
+}
+
+
+@dataclass(slots=True)
+class OrchestratorResult:
+    status: Literal["replied", "escalated", "skipped_paused"]
+    reply_text: str | None
+    lead_state: LeadState
+    critic_verdict: Literal["approved", "rejected", "skipped"]
+    source_agent: str | None = None
+    router_output: RouterOutput | None = None
+    critic_output: CriticOutput | None = None
+    outbound_message: Message | None = None
+    appointment: Appointment | None = None
+    needs_contact: bool = False
+    retries_used: int = 0
+    token_usage: dict[str, int] = field(default_factory=dict)
+
+
+def _merge_usage(acc: dict[str, int], addition: dict[str, int]) -> None:
+    for key, val in addition.items():
+        acc[key] = acc.get(key, 0) + int(val)
+
+
+def _parse_proposed_slots(raw_slots: list[dict[str, object]] | None) -> list[TimeSlot]:
+    parsed: list[TimeSlot] = []
+    for item in raw_slots or []:
+        start = item.get("start_iso")
+        end = item.get("end_iso")
+        if isinstance(start, str) and isinstance(end, str):
+            parsed.append(TimeSlot(start_iso=start, end_iso=end))
+    return parsed
+
+
+def _parse_intake_rules(raw_rules: list[dict[str, object]] | None) -> list[ServiceIntakeRule]:
+    parsed: list[ServiceIntakeRule] = []
+    for item in raw_rules or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            parsed.append(ServiceIntakeRule.model_validate(item))
+        except Exception:
+            continue
+    return parsed
+
+
+def _apply_safe_transition(
+    lead: Lead,
+    target_name: str,
+    *,
+    escalation_reason: str | None = None,
+) -> None:
+    target = LeadState(target_name)
+    if lead.state == target:
+        if target == LeadState.ESCALATED and escalation_reason:
+            lead.escalation_reason = escalation_reason
+        return
+    transition_lead(lead, target, escalation_reason=escalation_reason)
+
+
+async def _default_chunk_retriever(
+    db: AsyncSession, tenant_id: uuid.UUID, query_text: str
+) -> list[RetrievedChunk]:
+    return await retrieve_tenant_chunks(db, tenant_id=tenant_id, query_text=query_text, top_k=5)
+
+
+async def process_inbound_message(
+    db: AsyncSession,
+    *,
+    tenant: Tenant,
+    lead: Lead,
+    message_text: str,
+    recent_history: list[ChatTurn] | None = None,
+    llm_client: MultiProviderLLMClient | None = None,
+    gcal_service: GoogleCalendarService | None = None,
+    chunk_retriever: ChunkRetrieverFn | None = None,
+    escalation_hook: EscalationHookFn | None = None,
+) -> OrchestratorResult:
+    """Run deterministic turn lifecycle: Billing -> Pause -> Agent 1 -> Agent 2/3 -> Agent 5."""
+    # 1. Billing gate
+    assert_billing_active(tenant)
+
+    # 2. Escalated pause gate
+    if is_ai_paused(lead):
+        return OrchestratorResult(
+            status="skipped_paused",
+            reply_text=None,
+            lead_state=lead.state,
+            critic_verdict="skipped",
+        )
+
+    now = datetime.now(timezone.utc)
+    lead.last_customer_msg_at = now
+    history = recent_history or []
+    total_usage: dict[str, int] = {}
+
+    # 3. Agent 1: Intake & Language Router
+    router_res = await run_router_agent(
+        RouterInput(
+            tenant_id=tenant.id,
+            lead_id=lead.id,
+            current_state=lead.state.value,  # type: ignore[arg-type]
+            business_name=tenant.business_name,
+            message_text=message_text,
+            recent_history=history,
+        ),
+        llm_client=llm_client,
+    )
+    _merge_usage(total_usage, router_res.token_usage)
+    router_out = router_res.data
+
+    lead.preferred_language = router_out.detected_language
+    if router_out.extracted_service:
+        lead.interested_service = router_out.extracted_service
+
+    # Immediate escalation from Agent 1
+    if router_out.requires_escalation or router_out.target_agent == "escalate":
+        reason = router_out.escalation_reason or "Escalated by intake router."
+        transition_lead(lead, LeadState.ESCALATED, escalation_reason=reason)
+        handover = ESCALATION_HANDOVER_REPLIES[router_out.detected_language]
+        msg = _record_outbound_message(
+            db,
+            tenant=tenant,
+            lead=lead,
+            content=handover,
+            agent_name="1_router",
+            cited_chunk_ids=[],
+            critic_verdict="skipped",
+            token_usage=total_usage,
+        )
+        await db.flush()
+        if escalation_hook is not None:
+            await escalation_hook(tenant, lead, reason)
+        return OrchestratorResult(
+            status="escalated",
+            reply_text=handover,
+            lead_state=lead.state,
+            critic_verdict="skipped",
+            source_agent="1_router",
+            router_output=router_out,
+            outbound_message=msg,
+            token_usage=total_usage,
+        )
+
+    # 4. Tenant-scoped RAG chunk retrieval
+    retriever = chunk_retriever or _default_chunk_retriever
+    query_for_chunks = router_out.extracted_service or message_text
+    retrieved_chunks = await retriever(db, tenant.id, query_for_chunks)
+    grounding_chunks = [
+        GroundingChunk(chunk_id=c.chunk_id, content=c.content) for c in retrieved_chunks
+    ]
+
+    # 5. Fetch available slots if routed to Agent 3
+    available_slots: list[TimeSlot] = []
+    proposed_slots = _parse_proposed_slots(lead.proposed_slots)
+    cal_svc = gcal_service or GoogleCalendarService()
+    if router_out.target_agent == "3_booking":
+        duration = resolve_service_duration(
+            tenant, router_out.extracted_service or lead.interested_service
+        )
+        try:
+            available_slots = await cal_svc.find_available_slots(
+                tenant, db=db, slot_duration_minutes=duration
+            )
+        except CalendarNotConnectedError:
+            available_slots = await find_local_available_slots(
+                db, tenant, slot_duration_minutes=duration
+            )
+
+    # 6. Execute Agent 2 or Agent 3 + Agent 5 Critic with at most 1 corrective retry
+    critic_feedback: str | None = None
+    last_critic: CriticOutput | None = None
+    rag_out: RagOutput | None = None
+    booking_out: BookingOutput | None = None
+    retries_used = 0
+    source_agent: Literal["2_rag", "3_booking"] = (
+        "3_booking" if router_out.target_agent == "3_booking" else "2_rag"
+    )
+
+    for attempt in range(2):
+        if attempt == 1:
+            retries_used = 1
+
+        if source_agent == "2_rag":
+            rag_res = await run_rag_agent(
+                RagInput(
+                    tenant_id=tenant.id,
+                    lead_id=lead.id,
+                    detected_language=router_out.detected_language,
+                    query_text=message_text,
+                    retrieved_chunks=retrieved_chunks,
+                    recent_history=history,
+                ),
+                critic_feedback=critic_feedback,
+                llm_client=llm_client,
+            )
+            _merge_usage(total_usage, rag_res.token_usage)
+            rag_out = rag_res.data
+            draft_reply = rag_out.draft_reply
+            cited_ids = rag_out.cited_chunk_ids
+            critic_slots: list[TimeSlot] = []
+        else:
+            current_for_booking = (
+                lead.state.value
+                if lead.state in (LeadState.NEW, LeadState.QUALIFYING, LeadState.SLOT_PROPOSED, LeadState.BOOKED)
+                else "QUALIFYING"
+            )
+            booking_res = await run_booking_agent(
+                BookingInput(
+                    tenant_id=tenant.id,
+                    lead_id=lead.id,
+                    detected_language=router_out.detected_language,
+                    timezone=tenant.timezone or "Asia/Kolkata",
+                    current_state=current_for_booking,  # type: ignore[arg-type]
+                    customer_name=lead.customer_name,
+                    customer_contact_phone=effective_contact_phone(lead),
+                    require_contact=True,
+                    interested_service=lead.interested_service,
+                    proposed_slots=proposed_slots,
+                    available_slots=available_slots,
+                    service_chunks=grounding_chunks,
+                    service_intake_rules=_parse_intake_rules(tenant.service_intake_rules),
+                    recent_history=history,
+                    message_text=message_text,
+                ),
+                critic_feedback=critic_feedback,
+                llm_client=llm_client,
+            )
+            _merge_usage(total_usage, booking_res.token_usage)
+            booking_out = booking_res.data
+            draft_reply = booking_out.draft_reply
+            cited_ids = booking_out.cited_chunk_ids
+            critic_slots = [*proposed_slots, *available_slots]
+
+        # Pre-Flight Critic audit
+        critic_res = await run_critic_agent(
+            CriticInput(
+                tenant_id=tenant.id,
+                customer_message=message_text,
+                draft_reply=draft_reply,
+                source_agent=source_agent,
+                grounding_chunks=grounding_chunks,
+                available_slots=critic_slots,
+            ),
+            llm_client=llm_client,
+        )
+        _merge_usage(total_usage, critic_res.token_usage)
+        last_critic = critic_res.data
+
+        if last_critic.approved:
+            appointment: Appointment | None = None
+
+            if source_agent == "2_rag" and rag_out is not None:
+                _apply_safe_transition(
+                    lead,
+                    rag_out.suggested_next_state,
+                    escalation_reason=(
+                        "Insufficient knowledge base context for customer query."
+                        if rag_out.suggested_next_state == "ESCALATED"
+                        else None
+                    ),
+                )
+            elif source_agent == "3_booking" and booking_out is not None:
+                if booking_out.customer_name:
+                    lead.customer_name = booking_out.customer_name
+                if booking_out.service_name:
+                    lead.interested_service = booking_out.service_name
+
+                if booking_out.action == "propose_slots" and booking_out.newly_proposed_slots:
+                    lead.proposed_slots = [
+                        s.model_dump(mode="json") for s in booking_out.newly_proposed_slots
+                    ]
+                    if lead.state == LeadState.NEW:
+                        transition_lead(lead, LeadState.QUALIFYING)
+                    _apply_safe_transition(lead, "SLOT_PROPOSED")
+                elif booking_out.action == "confirm_booking" and booking_out.selected_slot is not None:
+                    svc_name = booking_out.service_name or lead.interested_service or "Appointment"
+                    intake_notes_clean = (booking_out.intake_notes or "").strip()
+                    booking_notes = (
+                        f"Pre-visit intake: {intake_notes_clean}" if intake_notes_clean else None
+                    )
+                    try:
+                        appointment = await cal_svc.book_appointment(
+                            db,
+                            tenant=tenant,
+                            lead=lead,
+                            slot=booking_out.selected_slot,
+                            service_name=svc_name,
+                            quoted_price=booking_out.quoted_price,
+                            notes=booking_notes,
+                        )
+                    except CalendarNotConnectedError:
+                        appointment = await book_local_appointment(
+                            db,
+                            tenant=tenant,
+                            lead=lead,
+                            slot=booking_out.selected_slot,
+                            service_name=svc_name,
+                            quoted_price=booking_out.quoted_price,
+                            notes=booking_notes,
+                        )
+                    lead.proposed_slots = []
+                    _apply_safe_transition(lead, "BOOKED")
+                else:
+                    _apply_safe_transition(
+                        lead,
+                        booking_out.next_state,
+                        escalation_reason=(
+                            "No available calendar slots to propose."
+                            if booking_out.next_state == "ESCALATED"
+                            else None
+                        ),
+                    )
+
+            msg = _record_outbound_message(
+                db,
+                tenant=tenant,
+                lead=lead,
+                content=draft_reply,
+                agent_name=source_agent,
+                cited_chunk_ids=cited_ids,
+                critic_verdict="approved",
+                token_usage=total_usage,
+            )
+            lead.last_outbound_msg_at = now
+            await db.flush()
+
+            if lead.state == LeadState.ESCALATED and escalation_hook is not None:
+                await escalation_hook(
+                    tenant, lead, lead.escalation_reason or "Escalated after agent decision."
+                )
+
+            return OrchestratorResult(
+                status="escalated" if lead.state == LeadState.ESCALATED else "replied",
+                reply_text=draft_reply,
+                lead_state=lead.state,
+                critic_verdict="approved",
+                source_agent=source_agent,
+                router_output=router_out,
+                critic_output=last_critic,
+                outbound_message=msg,
+                appointment=appointment,
+                needs_contact=bool(
+                    source_agent == "3_booking" and booking_out is not None and booking_out.needs_contact
+                ),
+                retries_used=retries_used,
+                token_usage=total_usage,
+            )
+
+        # Critic rejected: immediate escalate if should_escalate=True
+        if last_critic.should_escalate:
+            break
+        critic_feedback = last_critic.correction_instruction or last_critic.reason
+
+    # Failed Critic (either should_escalate=True or exhausted max 1 retry)
+    reason = (
+        f"Critic rejected ({last_critic.violation_type}): {last_critic.reason}"
+        if last_critic is not None
+        else "Critic rejected draft."
+    )
+    transition_lead(lead, LeadState.ESCALATED, escalation_reason=reason)
+    handover = ESCALATION_HANDOVER_REPLIES[router_out.detected_language]
+    msg = _record_outbound_message(
+        db,
+        tenant=tenant,
+        lead=lead,
+        content=handover,
+        agent_name="5_critic",
+        cited_chunk_ids=[],
+        critic_verdict="rejected",
+        token_usage=total_usage,
+    )
+    lead.last_outbound_msg_at = now
+    await db.flush()
+    if escalation_hook is not None:
+        await escalation_hook(tenant, lead, reason)
+
+    return OrchestratorResult(
+        status="escalated",
+        reply_text=handover,
+        lead_state=lead.state,
+        critic_verdict="rejected",
+        source_agent=source_agent,
+        router_output=router_out,
+        critic_output=last_critic,
+        outbound_message=msg,
+        retries_used=retries_used,
+        token_usage=total_usage,
+    )
+
+
+def _record_outbound_message(
+    db: AsyncSession,
+    *,
+    tenant: Tenant,
+    lead: Lead,
+    content: str,
+    agent_name: str,
+    cited_chunk_ids: list[uuid.UUID],
+    critic_verdict: Literal["approved", "rejected", "skipped"],
+    token_usage: dict[str, int],
+) -> Message:
+    direction = (
+        MessageDirection.DRAFT
+        if tenant.automation_mode == AutomationMode.DRAFT
+        else MessageDirection.OUTBOUND
+    )
+    msg = Message(
+        id=uuid.uuid4(),
+        tenant_id=tenant.id,
+        lead_id=lead.id,
+        direction=direction,
+        content=content,
+        agent_name=agent_name,
+        cited_chunk_ids=cited_chunk_ids,
+        critic_verdict=critic_verdict,
+        token_usage=token_usage,
+    )
+    db.add(msg)
+    return msg

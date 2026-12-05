@@ -1,0 +1,262 @@
+-- =============================================================================
+-- Zero-Leakage Multi-Agent Lead & Booking SaaS
+-- Single Source of Truth Schema (Neon PostgreSQL + pgvector)
+-- =============================================================================
+
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE EXTENSION IF NOT EXISTS vector;
+
+-- -----------------------------------------------------------------------------
+-- 1. ENUM Types
+-- -----------------------------------------------------------------------------
+
+DO $$ BEGIN
+    CREATE TYPE lead_state AS ENUM (
+        'NEW',
+        'QUALIFYING',
+        'SLOT_PROPOSED',
+        'BOOKED',
+        'COLD',
+        'ESCALATED'
+    );
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+DO $$ BEGIN
+    CREATE TYPE plan_status AS ENUM (
+        'trial',
+        'active',
+        'past_due',
+        'cancelled',
+        'expired'
+    );
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+DO $$ BEGIN
+    CREATE TYPE automation_mode AS ENUM (
+        'draft',
+        'autopilot'
+    );
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+DO $$ BEGIN
+    CREATE TYPE message_direction AS ENUM (
+        'inbound',
+        'outbound',
+        'draft'
+    );
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+DO $$ BEGIN
+    CREATE TYPE appointment_status AS ENUM (
+        'confirmed',
+        'cancelled',
+        'rescheduled'
+    );
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+-- -----------------------------------------------------------------------------
+-- 2. Table: tenants
+-- -----------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS tenants (
+    id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    business_name           TEXT NOT NULL,
+    business_category       TEXT NOT NULL DEFAULT 'clinic',
+    timezone                TEXT NOT NULL DEFAULT 'Asia/Kolkata',
+    owner_name              TEXT NOT NULL,
+    owner_email             TEXT NOT NULL UNIQUE,
+    owner_whatsapp_phone    TEXT NOT NULL,
+
+    -- Meta WhatsApp Cloud API (Embedded Signup v4)
+    waba_id                 TEXT,
+    whatsapp_phone_id       TEXT UNIQUE,
+    whatsapp_display_phone  TEXT,
+    whatsapp_access_token   TEXT, -- Encrypted at rest
+
+    -- Google Calendar OAuth 2.0
+    gcal_calendar_id        TEXT DEFAULT 'primary',
+    gcal_access_token       TEXT, -- Encrypted at rest
+    gcal_refresh_token      TEXT, -- Encrypted at rest
+    gcal_token_expiry       TIMESTAMPTZ,
+
+    -- Auth, Public Booking Slug & Guardrails (Phase 5)
+    public_slug             TEXT UNIQUE,
+    owner_password_hash     TEXT,
+    role                    TEXT NOT NULL DEFAULT 'vendor' CHECK (role IN ('vendor', 'admin')),
+    service_intake_rules    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    monthly_token_cap       INTEGER NOT NULL DEFAULT 500000,
+
+    -- Per-service duration & parallel capacity (Task 7.5)
+    -- service_catalog items: {"service_keyword": "Keratin", "duration_minutes": 180}
+    service_catalog         JSONB NOT NULL DEFAULT '[]'::jsonb,
+    capacity                INTEGER NOT NULL DEFAULT 1 CHECK (capacity BETWEEN 1 AND 50),
+
+    -- Business Configuration
+    working_hours           JSONB NOT NULL DEFAULT '{}'::jsonb,
+    automation_mode         automation_mode NOT NULL DEFAULT 'draft',
+
+    -- Billing (Razorpay India / Dodo Payments Global)
+    billing_provider        TEXT CHECK (billing_provider IN ('razorpay', 'dodo')),
+    billing_customer_id     TEXT,
+    billing_subscription_id TEXT,
+    plan_tier               TEXT NOT NULL DEFAULT 'starter',
+    plan_status             plan_status NOT NULL DEFAULT 'trial',
+    trial_ends_at           TIMESTAMPTZ,
+
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Idempotent additive migrations for existing Neon databases (Phase 5)
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS public_slug TEXT UNIQUE;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS owner_password_hash TEXT;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'vendor';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS service_intake_rules JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS monthly_token_cap INTEGER NOT NULL DEFAULT 500000;
+-- Task 7.5
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS service_catalog JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS capacity INTEGER NOT NULL DEFAULT 1;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_tenants_capacity') THEN
+        ALTER TABLE tenants
+            ADD CONSTRAINT chk_tenants_capacity CHECK (capacity BETWEEN 1 AND 50);
+    END IF;
+END $$;
+
+CREATE INDEX IF NOT EXISTS idx_tenants_whatsapp_phone_id ON tenants (whatsapp_phone_id);
+CREATE INDEX IF NOT EXISTS idx_tenants_plan_status ON tenants (plan_status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tenants_public_slug ON tenants (public_slug);
+
+-- -----------------------------------------------------------------------------
+-- 3. Table: knowledge_chunks (pgvector 768-dim)
+-- -----------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS knowledge_chunks (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    source_type     TEXT NOT NULL CHECK (source_type IN ('url', 'pdf', 'image', 'manual', 'owner_command')),
+    source_label    TEXT NOT NULL,
+    content         TEXT NOT NULL,
+    metadata        JSONB NOT NULL DEFAULT '{}'::jsonb,
+    embedding       vector(768) NOT NULL,
+    is_active       BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_tenant_active
+    ON knowledge_chunks (tenant_id, is_active);
+
+CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_embedding_hnsw
+    ON knowledge_chunks USING hnsw (embedding vector_cosine_ops);
+
+-- -----------------------------------------------------------------------------
+-- 4. Table: leads
+-- -----------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS leads (
+    id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id               UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    customer_phone          TEXT NOT NULL,
+    customer_name           TEXT,
+    preferred_language      TEXT NOT NULL DEFAULT 'en' CHECK (preferred_language IN ('en', 'hi', 'mr', 'hinglish')),
+    state                   lead_state NOT NULL DEFAULT 'NEW',
+    interested_service      TEXT,
+    proposed_slots          JSONB NOT NULL DEFAULT '[]'::jsonb,
+    chaser_step             SMALLINT NOT NULL DEFAULT 0 CHECK (chaser_step BETWEEN 0 AND 3),
+    last_customer_msg_at    TIMESTAMPTZ,
+    last_outbound_msg_at    TIMESTAMPTZ,
+    last_chaser_at          TIMESTAMPTZ,
+    escalation_reason       TEXT,
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT uq_leads_tenant_customer_phone UNIQUE (tenant_id, customer_phone)
+);
+
+-- Task 7.2: real customer mobile captured before booking (web-chat leads are keyed by visitor id)
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS contact_phone TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_leads_tenant_state ON leads (tenant_id, state);
+CREATE INDEX IF NOT EXISTS idx_leads_chaser_scan ON leads (state, chaser_step, last_outbound_msg_at);
+
+-- -----------------------------------------------------------------------------
+-- 5. Table: messages
+-- -----------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS messages (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id           UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    lead_id             UUID NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+    direction           message_direction NOT NULL,
+    content             TEXT NOT NULL,
+    agent_name          TEXT,
+    whatsapp_msg_id     TEXT,
+    cited_chunk_ids     UUID[] NOT NULL DEFAULT '{}',
+    critic_verdict      TEXT CHECK (critic_verdict IN ('approved', 'rejected', 'skipped')),
+    token_usage         JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT uq_messages_tenant_whatsapp_id UNIQUE (tenant_id, whatsapp_msg_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_tenant_lead_created
+    ON messages (tenant_id, lead_id, created_at DESC);
+
+-- -----------------------------------------------------------------------------
+-- 6. Table: appointments
+-- -----------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS appointments (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id           UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    lead_id             UUID NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+    gcal_event_id       TEXT,
+    service_name        TEXT NOT NULL,
+    quoted_price        NUMERIC(10, 2),
+    currency            TEXT NOT NULL DEFAULT 'INR',
+    start_time          TIMESTAMPTZ NOT NULL,
+    end_time            TIMESTAMPTZ NOT NULL,
+    status              appointment_status NOT NULL DEFAULT 'confirmed',
+    notes               TEXT,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT chk_appointments_time_order CHECK (end_time > start_time)
+);
+
+CREATE INDEX IF NOT EXISTS idx_appointments_tenant_start
+    ON appointments (tenant_id, start_time DESC);
+CREATE INDEX IF NOT EXISTS idx_appointments_tenant_lead
+    ON appointments (tenant_id, lead_id);
+
+-- Task 7.3: owner-entered walk-in bookings and blocked time live in the same table
+-- so the slot finder excludes them. Such rows have no lead.
+ALTER TABLE appointments ALTER COLUMN lead_id DROP NOT NULL;
+ALTER TABLE appointments ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'booking';
+ALTER TABLE appointments ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'ai';
+ALTER TABLE appointments ADD COLUMN IF NOT EXISTS customer_name TEXT;
+ALTER TABLE appointments ADD COLUMN IF NOT EXISTS customer_phone TEXT;
+
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_appointments_kind') THEN
+        ALTER TABLE appointments
+            ADD CONSTRAINT chk_appointments_kind CHECK (kind IN ('booking', 'block'));
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_appointments_source') THEN
+        ALTER TABLE appointments
+            ADD CONSTRAINT chk_appointments_source CHECK (source IN ('ai', 'manual'));
+    END IF;
+END $$;
+
+-- Task 7.6: appointment reminders (day-before and 2h); stamped once sent.
+ALTER TABLE appointments ADD COLUMN IF NOT EXISTS reminder_day_before_sent_at TIMESTAMPTZ;
+ALTER TABLE appointments ADD COLUMN IF NOT EXISTS reminder_2h_sent_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_appointments_reminder_scan
+    ON appointments (status, start_time);

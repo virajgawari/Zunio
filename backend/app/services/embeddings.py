@@ -1,0 +1,115 @@
+"""Embedding service using official google-genai SDK (768-dim vectors)."""
+
+from __future__ import annotations
+
+import asyncio
+import math
+from typing import Literal
+
+from google import genai
+from google.genai import types
+
+from app.core.config import get_settings
+
+EmbeddingTaskType = Literal["RETRIEVAL_DOCUMENT", "RETRIEVAL_QUERY"]
+
+
+def _l2_normalize(vector: list[float]) -> list[float]:
+    norm = math.sqrt(sum(x * x for x in vector))
+    if norm == 0.0:
+        return vector
+    return [x / norm for x in vector]
+
+
+def validate_embedding_dim(vector: list[float], expected_dim: int = 768) -> list[float]:
+    if len(vector) != expected_dim:
+        raise ValueError(
+            f"Expected embedding dimension {expected_dim}, got {len(vector)}."
+        )
+    return vector
+
+
+class EmbeddingService:
+    """Generates normalized 768-dimensional embeddings via Google Gemini."""
+
+    def __init__(
+        self,
+        api_key: str | None = None,
+        model: str | None = None,
+        output_dim: int | None = None,
+    ) -> None:
+        settings = get_settings()
+        self.api_key = api_key if api_key is not None else settings.gemini_api_key
+        self.model = model or settings.gemini_embedding_model
+        self.output_dim = output_dim or settings.gemini_embedding_dim
+        self._client: genai.Client | None = None
+
+    @property
+    def client(self) -> genai.Client:
+        if self._client is None:
+            if not self.api_key or self.api_key.startswith("your-"):
+                raise RuntimeError("GEMINI_API_KEY is not configured for embeddings.")
+            self._client = genai.Client(api_key=self.api_key)
+        return self._client
+
+    def _embed_sync(
+        self,
+        texts: list[str],
+        task_type: EmbeddingTaskType = "RETRIEVAL_DOCUMENT",
+    ) -> list[list[float]]:
+        if not texts:
+            return []
+
+        response = self.client.models.embed_content(
+            model=self.model,
+            contents=texts,
+            config=types.EmbedContentConfig(
+                task_type=task_type,
+                output_dimensionality=self.output_dim,
+            ),
+        )
+
+        embeddings = response.embeddings or []
+        if len(embeddings) != len(texts):
+            raise RuntimeError(
+                f"Embedding count mismatch: sent {len(texts)}, received {len(embeddings)}."
+            )
+
+        result: list[list[float]] = []
+        for emb in embeddings:
+            values = [float(v) for v in (emb.values or [])]
+            validate_embedding_dim(values, self.output_dim)
+            result.append(_l2_normalize(values))
+        return result
+
+    async def embed_texts(
+        self,
+        texts: list[str],
+        task_type: EmbeddingTaskType = "RETRIEVAL_DOCUMENT",
+    ) -> list[list[float]]:
+        return await asyncio.to_thread(self._embed_sync, texts, task_type)
+
+    async def embed_query(self, query: str) -> list[float]:
+        vectors = await self.embed_texts([query], task_type="RETRIEVAL_QUERY")
+        return vectors[0]
+
+
+_default_service: EmbeddingService | None = None
+
+
+def get_embedding_service() -> EmbeddingService:
+    global _default_service
+    if _default_service is None:
+        _default_service = EmbeddingService()
+    return _default_service
+
+
+async def embed_texts(
+    texts: list[str],
+    task_type: EmbeddingTaskType = "RETRIEVAL_DOCUMENT",
+) -> list[list[float]]:
+    return await get_embedding_service().embed_texts(texts, task_type=task_type)
+
+
+async def embed_query(query: str) -> list[float]:
+    return await get_embedding_service().embed_query(query)

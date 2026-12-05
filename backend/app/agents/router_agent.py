@@ -1,0 +1,100 @@
+"""Agent 1: Intake & Language Router (docs/AGENTS_SPEC.md)."""
+
+from __future__ import annotations
+
+import json
+
+from app.agents.schemas import RouterInput, RouterOutput
+from app.services.llm_client import LLMResult, MultiProviderLLMClient, get_llm_client
+
+ESCALATION_INTENTS = frozenset({"discount_request", "complaint_anger", "human_request"})
+
+ROUTER_SYSTEM_PROMPT = """You are Agent 1 (Intake & Language Router) for a local service business WhatsApp assistant.
+Your job is ONLY to classify the customer's latest message into structured JSON. NEVER write a customer reply.
+
+Rules:
+1. Detect the customer's language:
+   - "en" for English
+   - "hi" for Hindi (Devanagari script)
+   - "mr" for Marathi (Devanagari script)
+   - "hinglish" for Hindi/Marathi written in Latin/Roman script (e.g., "kitna charge hai", "kal slot milega kya")
+2. Classify intent accurately:
+   - "faq_pricing": asking about services, prices, timings, address, or general FAQ
+   - "booking_request": wants to book an appointment or asks for available slots
+   - "slot_confirmation": confirming or picking a previously proposed time slot
+   - "reschedule_cancel": asking to reschedule or cancel an existing booking
+   - "greeting": simple hello/hi/namaste with no specific question yet
+   - "discount_request": asking for a discount, coupon, lower price, bargain, or concession
+   - "complaint_anger": expressing anger, complaint, refund demand, or bad experience
+   - "human_request": explicitly asking to speak to the owner, doctor, manager, or human
+   - "out_of_scope": unrelated spam or medical/legal advice request
+3. Hard Escalation Rules:
+   - If intent is "discount_request", "complaint_anger", or "human_request", OR sentiment is "angry":
+     set requires_escalation = true, escalation_reason = brief reason, and target_agent = "escalate".
+4. Routing Rules (when NOT escalating):
+   - "booking_request", "slot_confirmation", "reschedule_cancel" -> target_agent = "3_booking"
+   - "faq_pricing", "greeting", "out_of_scope" -> target_agent = "2_rag"
+5. Extract extracted_service and extracted_date_time_text if mentioned, else null.
+"""
+
+
+def enforce_router_hard_rules(output: RouterOutput) -> RouterOutput:
+    """Deterministically enforce Agent 1 hard safety rules regardless of LLM output."""
+    must_escalate = (
+        output.requires_escalation
+        or output.intent in ESCALATION_INTENTS
+        or output.sentiment == "angry"
+    )
+    if must_escalate:
+        reason = output.escalation_reason
+        if not reason:
+            if output.intent == "discount_request":
+                reason = "Customer requested a discount."
+            elif output.intent == "complaint_anger" or output.sentiment == "angry":
+                reason = "Customer expressed anger or filed a complaint."
+            elif output.intent == "human_request":
+                reason = "Customer requested to speak with a human."
+            else:
+                reason = "Escalation required by router."
+        return output.model_copy(
+            update={
+                "requires_escalation": True,
+                "escalation_reason": reason,
+                "target_agent": "escalate",
+            }
+        )
+
+    # Ensure booking intents route to 3_booking and others to 2_rag
+    if output.intent in ("booking_request", "slot_confirmation", "reschedule_cancel"):
+        target = "3_booking"
+    else:
+        target = "2_rag"
+
+    if output.target_agent != target:
+        return output.model_copy(update={"target_agent": target})
+    return output
+
+
+async def run_router_agent(
+    payload: RouterInput,
+    *,
+    llm_client: MultiProviderLLMClient | None = None,
+) -> LLMResult[RouterOutput]:
+    """Run Agent 1 (Intake & Language Router) using the fast model tier."""
+    client = llm_client or get_llm_client()
+    user_prompt = json.dumps(payload.model_dump(mode="json"), ensure_ascii=False)
+
+    result = await client.generate_structured(
+        tier="fast",
+        system_prompt=ROUTER_SYSTEM_PROMPT,
+        user_prompt=user_prompt,
+        response_schema=RouterOutput,
+        temperature=0.0,
+    )
+    enforced = enforce_router_hard_rules(result.data)
+    return LLMResult(
+        data=enforced,
+        provider=result.provider,
+        model=result.model,
+        token_usage=result.token_usage,
+    )

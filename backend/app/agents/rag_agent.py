@@ -1,0 +1,134 @@
+"""Agent 2: Catalog & FAQ RAG (docs/AGENTS_SPEC.md)."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Awaitable, Callable
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agents.schemas import RagInput, RagOutput, RetrievedChunk
+from app.services.embeddings import embed_query
+from app.services.ingestion import search_knowledge_chunks
+from app.services.llm_client import LLMResult, MultiProviderLLMClient, get_llm_client
+
+QueryEmbedFn = Callable[[str], Awaitable[list[float]]]
+
+RAG_SYSTEM_PROMPT = """You are Agent 2 (Catalog & FAQ RAG) for a local service business WhatsApp assistant.
+Answer the customer's question concisely and warmly in their `detected_language`:
+- "en": clear, polite English
+- "hi": polite Hindi (Devanagari)
+- "mr": polite Marathi (Devanagari)
+- "hinglish": natural, polite Hinglish (Hindi in Latin script)
+
+STRICT ZERO-HALLUCINATION RULES:
+1. Use ONLY facts, prices, durations, addresses, and timings present in `retrieved_chunks`.
+2. NEVER invent, estimate, round, or assume any price, discount, or timing not explicitly in `retrieved_chunks`.
+3. Cite every chunk UUID you used in `cited_chunk_ids`.
+4. List every price you mention in `quoted_prices` with exact service name, numeric amount, and currency.
+5. If `retrieved_chunks` does NOT contain the requested price or fact:
+   - Set `has_sufficient_context = false`
+   - Leave `quoted_prices = []`
+   - Set `suggested_next_state = "ESCALATED"`
+   - Politely tell the customer you are checking with the business owner/team to confirm the exact detail.
+6. If the customer asked about a service or pricing and context IS sufficient, set `should_offer_booking = true` and gently ask if they would like to book an appointment.
+"""
+
+
+def enforce_rag_hard_rules(payload: RagInput, output: RagOutput) -> RagOutput:
+    """Deterministically strip invalid citations and guard against ungrounded claims."""
+    valid_ids = {chunk.chunk_id for chunk in payload.retrieved_chunks}
+    filtered_citations = [cid for cid in output.cited_chunk_ids if cid in valid_ids]
+
+    if not payload.retrieved_chunks or not output.has_sufficient_context:
+        return output.model_copy(
+            update={
+                "has_sufficient_context": False,
+                "cited_chunk_ids": filtered_citations,
+                "quoted_prices": [],
+                "suggested_next_state": "ESCALATED",
+                "should_offer_booking": False,
+            }
+        )
+
+    return output.model_copy(update={"cited_chunk_ids": filtered_citations})
+
+
+async def retrieve_tenant_chunks(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    query_text: str,
+    top_k: int = 5,
+    query_embed_fn: QueryEmbedFn | None = None,
+) -> list[RetrievedChunk]:
+    """Embed query and retrieve top-k active knowledge chunks strictly scoped to tenant_id."""
+    embedder = query_embed_fn or embed_query
+    query_vec = await embedder(query_text)
+    matches = await search_knowledge_chunks(
+        db,
+        tenant_id=tenant_id,
+        query_embedding=query_vec,
+        top_k=top_k,
+    )
+    return [
+        RetrievedChunk(
+            chunk_id=chunk.id,
+            source_label=chunk.source_label,
+            content=chunk.content,
+            similarity=round(similarity, 4),
+        )
+        for chunk, similarity in matches
+    ]
+
+
+async def run_rag_agent(
+    payload: RagInput,
+    *,
+    critic_feedback: str | None = None,
+    llm_client: MultiProviderLLMClient | None = None,
+) -> LLMResult[RagOutput]:
+    """Run Agent 2 (Catalog & FAQ RAG) using the reasoning model tier."""
+    # Short-circuit safely if there are zero retrieved chunks
+    if not payload.retrieved_chunks:
+        fallback_replies = {
+            "en": "Let me confirm this detail directly with our team and get right back to you.",
+            "hi": "मैं यह जानकारी हमारी टीम से कन्फर्म करके आपको तुरंत बताता हूँ।",
+            "mr": "मी ही माहिती आमच्या टीमकडून तपासून तुम्हाला लगेच कळवतो.",
+            "hinglish": "Main yeh detail hamari team se confirm karke aapko turant batata hoon.",
+        }
+        return LLMResult(
+            data=RagOutput(
+                draft_reply=fallback_replies[payload.detected_language],
+                cited_chunk_ids=[],
+                quoted_prices=[],
+                has_sufficient_context=False,
+                suggested_next_state="ESCALATED",
+                should_offer_booking=False,
+            ),
+            provider="deterministic",
+            model="no-context-guard",
+            token_usage={},
+        )
+
+    client = llm_client or get_llm_client()
+    request_obj = payload.model_dump(mode="json")
+    if critic_feedback:
+        request_obj["critic_correction_instruction"] = critic_feedback
+
+    user_prompt = json.dumps(request_obj, ensure_ascii=False)
+    result = await client.generate_structured(
+        tier="reasoning",
+        system_prompt=RAG_SYSTEM_PROMPT,
+        user_prompt=user_prompt,
+        response_schema=RagOutput,
+        temperature=0.1,
+    )
+    enforced = enforce_rag_hard_rules(payload, result.data)
+    return LLMResult(
+        data=enforced,
+        provider=result.provider,
+        model=result.model,
+        token_usage=result.token_usage,
+    )

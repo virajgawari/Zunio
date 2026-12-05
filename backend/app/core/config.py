@@ -1,0 +1,133 @@
+"""Application configuration via Pydantic v2 Settings."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+ENV_FILE = REPO_ROOT / ".env"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=str(ENV_FILE),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # App Environment
+    app_env: str = "development"
+    app_base_url: str = "http://localhost:8000"
+    web_base_url: str = "http://localhost:3000"
+    secret_key: str = "dev-secret-key-change-me"
+    token_encryption_key: str = ""
+    cron_secret: str = "dev-cron-secret"
+
+    # Auth, RBAC & Rate Limiting (Phase 5)
+    auth_required: bool = False
+    jwt_expire_minutes: int = 60 * 24 * 7  # 7 days
+    visitor_token_expire_minutes: int = 60 * 24  # 24 hours
+    founder_admin_email: str = ""
+    founder_admin_secret: str = ""
+    rate_limit_ip_per_minute: int = 20
+    rate_limit_tenant_per_minute: int = 200
+
+    # Neon PostgreSQL
+    database_url: str = ""
+    database_migration_url: str = ""
+
+    # Multi-Provider LLM Fallback Chain
+    llm_fallback_order: str = "gemini,groq,openrouter"
+
+    # 1. Google Gemini (Primary)
+    gemini_api_key: str = ""
+    gemini_fast_model: str = "gemini-3.5-flash-lite"
+    gemini_reasoning_model: str = "gemini-3.8-flash"
+    gemini_embedding_model: str = "gemini-embedding-001"
+    gemini_embedding_dim: int = 768
+
+    # 2. Groq (Fallback 1 — OpenAI-compatible)
+    groq_api_key: str = ""
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    groq_fast_model: str = "llama-3.1-8b-instant"
+    groq_reasoning_model: str = "qwen/qwen3.8-27b"
+
+    # 3. OpenRouter (Fallback 2 — Free tier OpenAI-compatible)
+    openrouter_api_key: str = ""
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    openrouter_fast_model: str = "google/gemma-3-27b-it:free"
+    openrouter_reasoning_model: str = "meta-llama/llama-3.3-70b-instruct:free"
+
+    # Meta WhatsApp Cloud API (Embedded Signup v4)
+    whatsapp_api_version: str = "v22.0"
+    whatsapp_app_id: str = ""
+    whatsapp_app_secret: str = ""
+    whatsapp_verify_token: str = ""
+    whatsapp_config_id: str = ""
+
+    # Google Calendar OAuth 2.0
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    google_redirect_uri: str = "http://localhost:8000/api/onboarding/gcal/callback"
+
+    # Owner email notifications (Task 7.2) — Resend HTTP API
+    resend_api_key: str = ""
+    notify_from_email: str = "onboarding@resend.dev"
+
+    # Billing: Razorpay Subscriptions (India)
+    razorpay_key_id: str = ""
+    razorpay_key_secret: str = ""
+    razorpay_webhook_secret: str = ""
+
+    # Billing: Dodo Payments (Global MoR)
+    dodo_api_key: str = ""
+    dodo_webhook_secret: str = ""
+
+    @property
+    def is_auth_enforced(self) -> bool:
+        """Enforce mandatory JWT/admin auth in production or when AUTH_REQUIRED=true."""
+        return self.auth_required or self.app_env.strip().lower() == "production"
+
+    @property
+    def fallback_providers(self) -> list[str]:
+        return [p.strip().lower() for p in self.llm_fallback_order.split(",") if p.strip()]
+
+    @property
+    def async_database_url(self) -> tuple[str, dict[str, object]]:
+        """Return (asyncpg_url, connect_args) normalized from Neon connection strings."""
+        raw = self.database_url.strip()
+        if not raw:
+            return ("postgresql+asyncpg://localhost/neondb", {})
+
+        if raw.startswith("postgresql://"):
+            raw = raw.replace("postgresql://", "postgresql+asyncpg://", 1)
+        elif raw.startswith("postgres://"):
+            raw = raw.replace("postgres://", "postgresql+asyncpg://", 1)
+
+        parsed = urlparse(raw)
+        query_pairs = parse_qsl(parsed.query, keep_blank_values=True)
+        connect_args: dict[str, object] = {}
+        filtered_pairs: list[tuple[str, str]] = []
+
+        for key, value in query_pairs:
+            lower_key = key.lower()
+            if lower_key in ("sslmode", "ssl"):
+                if value.lower() in ("require", "verify-ca", "verify-full", "true"):
+                    connect_args["ssl"] = "require"
+            elif lower_key == "channel_binding":
+                # asyncpg does not accept channel_binding as a query param
+                continue
+            else:
+                filtered_pairs.append((key, value))
+
+        clean_url = urlunparse(parsed._replace(query=urlencode(filtered_pairs)))
+        return clean_url, connect_args
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()

@@ -1,0 +1,609 @@
+// Empty = same origin; next.config.ts rewrites /api/* to BACKEND_URL.
+export const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "";
+
+export type AutomationMode = "draft" | "autopilot";
+export type PlanStatus = "trial" | "active" | "past_due" | "cancelled" | "expired";
+export type LeadState =
+  | "NEW"
+  | "QUALIFYING"
+  | "SLOT_PROPOSED"
+  | "BOOKED"
+  | "COLD"
+  | "ESCALATED";
+
+export interface ServiceIntakeRule {
+  service_keyword: string;
+  question: string;
+  required: boolean;
+}
+
+export interface ServiceDuration {
+  service_keyword: string;
+  duration_minutes: number;
+}
+
+export interface ServicesSettings {
+  tenant_id: string;
+  services: ServiceDuration[];
+  capacity: number;
+}
+
+export interface Tenant {
+  id: string;
+  business_name: string;
+  business_category: string;
+  timezone: string;
+  owner_name: string;
+  owner_email: string;
+  owner_whatsapp_phone: string;
+  public_slug?: string | null;
+  role?: string;
+  monthly_token_cap?: number;
+  waba_id: string | null;
+  whatsapp_phone_id: string | null;
+  whatsapp_display_phone: string | null;
+  whatsapp_connected: boolean;
+  gcal_calendar_id: string | null;
+  gcal_connected: boolean;
+  working_hours: Record<string, string[]>;
+  service_intake_rules?: ServiceIntakeRule[];
+  service_catalog?: ServiceDuration[];
+  capacity?: number;
+  automation_mode: AutomationMode;
+  billing_provider: string | null;
+  plan_tier: string;
+  plan_status: PlanStatus;
+  trial_ends_at: string | null;
+  created_at: string | null;
+}
+
+export interface KnowledgeChunkSummary {
+  id: string;
+  source_type: string;
+  source_label: string;
+  content: string;
+  created_at: string | null;
+}
+
+export interface DashboardStats {
+  total_leads: number;
+  booked_leads: number;
+  escalated_leads: number;
+  qualifying_leads: number;
+  cold_leads: number;
+  total_messages: number;
+  knowledge_chunks_count: number;
+  confirmed_appointments: number;
+  confirmed_bookings_value?: number;
+  after_hours_bookings_count?: number;
+  after_hours_bookings_value?: number;
+  bookings_currency?: string;
+  price_guardrails_triggered?: number;
+  verified_replies_count?: number;
+  reminders_sent?: number;
+}
+
+export interface AuthTokenResponse {
+  access_token: string;
+  token_type: string;
+  expires_in: number;
+  tenant: Tenant;
+}
+
+export interface RegisterPayload {
+  business_name: string;
+  business_category: string;
+  timezone: string;
+  owner_name: string;
+  owner_email: string;
+  owner_whatsapp_phone: string;
+  password: string;
+  working_hours: Record<string, string[]>;
+}
+
+export interface DashboardOverview {
+  tenant: Tenant;
+  stats: DashboardStats;
+}
+
+export interface LeadLogItem {
+  id: string;
+  customer_phone: string;
+  customer_name: string | null;
+  preferred_language: string;
+  state: LeadState;
+  interested_service: string | null;
+  chaser_step: number;
+  escalation_reason: string | null;
+  message_count: number;
+  last_customer_msg_at: string | null;
+  last_outbound_msg_at: string | null;
+  created_at: string | null;
+}
+
+export interface LeadMessageItem {
+  id: string;
+  direction: "inbound" | "outbound" | "draft";
+  content: string;
+  agent_name: string | null;
+  critic_verdict: "approved" | "rejected" | "skipped" | null;
+  cited_sources?: PublicCitationItem[];
+  created_at: string | null;
+}
+
+export interface WebChatSlotItem {
+  start_iso: string;
+  end_iso: string;
+}
+
+export interface WebChatAppointmentSummary {
+  id: string;
+  service_name: string;
+  start_time: string;
+  end_time: string;
+  status: string;
+  quoted_price: number | null;
+  currency: string;
+}
+
+export interface WebChatMessageResponse {
+  tenant_id: string;
+  lead_id: string;
+  customer_phone: string;
+  customer_name: string | null;
+  preferred_language: string;
+  status: "replied" | "escalated" | "skipped_paused";
+  reply_text: string | null;
+  lead_state: LeadState;
+  source_agent: string | null;
+  critic_verdict: "approved" | "rejected" | "skipped";
+  automation_mode: AutomationMode;
+  interested_service: string | null;
+  escalation_reason: string | null;
+  proposed_slots: WebChatSlotItem[];
+  appointment: WebChatAppointmentSummary | null;
+  cited_sources?: PublicCitationItem[];
+  messages: LeadMessageItem[];
+}
+
+export interface WebChatHistoryResponse {
+  tenant_id: string;
+  lead_id: string | null;
+  customer_phone: string;
+  customer_name: string | null;
+  preferred_language: string;
+  lead_state: LeadState;
+  interested_service: string | null;
+  escalation_reason: string | null;
+  automation_mode: AutomationMode;
+  proposed_slots: WebChatSlotItem[];
+  appointment: WebChatAppointmentSummary | null;
+  cited_sources?: PublicCitationItem[];
+  messages: LeadMessageItem[];
+}
+
+export interface AdminTenantRow {
+  id: string;
+  business_name: string;
+  owner_email: string;
+  plan_status: PlanStatus;
+  plan_tier: string;
+  billing_provider: string | null;
+  automation_mode: AutomationMode;
+  monthly_conversations: number;
+  monthly_tokens: number;
+  estimated_llm_cost_usd: number;
+  mrr_inr: number;
+  mrr_usd: number;
+  whatsapp_connected: boolean;
+  gcal_connected: boolean;
+  created_at: string | null;
+}
+
+export interface AdminOverviewResponse {
+  total_tenants: number;
+  active_tenants: number;
+  trial_tenants: number;
+  total_monthly_conversations: number;
+  total_monthly_tokens: number;
+  total_mrr_inr: number;
+  total_mrr_usd: number;
+  tenants: AdminTenantRow[];
+}
+
+export interface PublicBusinessProfile {
+  slug: string;
+  business_name: string;
+  business_category: string;
+  timezone: string;
+  working_hours: Record<string, string[]>;
+  welcome_message: string;
+}
+
+export interface PublicVisitorSession {
+  visitor_token: string;
+  token_type: string;
+  visitor_id: string;
+  slug: string;
+  tenant_id: string;
+  expires_in: number;
+}
+
+export interface PublicCitationItem {
+  chunk_id: string;
+  source_label: string;
+  source_type?: string;
+  excerpt: string;
+}
+
+export interface PublicChatMessageItem {
+  id: string;
+  direction: "inbound" | "outbound" | "draft";
+  content: string;
+  cited_sources: PublicCitationItem[];
+  created_at: string | null;
+}
+
+export interface PublicChatHistoryResponse {
+  slug: string;
+  visitor_id: string;
+  customer_name: string | null;
+  contact_phone: string | null;
+  owner_notified: boolean;
+  preferred_language: string;
+  lead_state: LeadState;
+  interested_service: string | null;
+  proposed_slots: WebChatSlotItem[];
+  appointment: WebChatAppointmentSummary | null;
+  messages: PublicChatMessageItem[];
+}
+
+export interface PublicChatMessageResponse {
+  slug: string;
+  visitor_id: string;
+  customer_name: string | null;
+  contact_phone: string | null;
+  needs_contact: boolean;
+  owner_notified: boolean;
+  preferred_language: string;
+  status: "replied" | "escalated" | "skipped_paused";
+  reply_text: string | null;
+  lead_state: LeadState;
+  interested_service: string | null;
+  proposed_slots: WebChatSlotItem[];
+  appointment: WebChatAppointmentSummary | null;
+  cited_sources: PublicCitationItem[];
+  messages: PublicChatMessageItem[];
+}
+
+export type AppointmentKind = "booking" | "block";
+export type AppointmentStatus = "confirmed" | "cancelled" | "rescheduled";
+
+export interface OwnerAppointmentItem {
+  id: string;
+  kind: AppointmentKind;
+  source: "ai" | "manual" | string;
+  status: AppointmentStatus;
+  service_name: string;
+  start_time: string;
+  end_time: string;
+  customer_name: string | null;
+  customer_phone: string | null;
+  lead_id: string | null;
+  notes: string | null;
+  quoted_price: number | null;
+  currency: string;
+}
+
+export interface AppointmentListResponse {
+  timezone: string;
+  items: OwnerAppointmentItem[];
+}
+
+export interface AppointmentCreatePayload {
+  kind: AppointmentKind;
+  start_iso: string;
+  end_iso?: string;
+  duration_minutes?: number;
+  service_name?: string;
+  customer_name?: string;
+  customer_phone?: string;
+  notes?: string;
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE_URL}${path}`, {
+    ...init,
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers ?? {}),
+    },
+    cache: "no-store",
+  });
+
+  if (!res.ok) {
+    let detail = `Request failed (${res.status})`;
+    try {
+      const body = (await res.json()) as { detail?: string };
+      if (body.detail) detail = body.detail;
+    } catch {
+      // ignore non-json error body
+    }
+    throw new ApiError(res.status, detail);
+  }
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export const api = {
+  register: (payload: RegisterPayload) =>
+    request<AuthTokenResponse>("/api/auth/register", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  login: (payload: { email: string; password: string }) =>
+    request<AuthTokenResponse>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  logout: () => request<{ status: string }>("/api/auth/logout", { method: "POST" }),
+
+  me: () => request<Tenant>("/api/auth/me"),
+
+  listTenants: () => request<Tenant[]>("/api/onboarding/tenants"),
+
+  createTenant: (payload: {
+    business_name: string;
+    business_category: string;
+    timezone: string;
+    owner_name: string;
+    owner_email: string;
+    owner_whatsapp_phone: string;
+    working_hours: Record<string, string[]>;
+  }) =>
+    request<Tenant>("/api/onboarding/tenants", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  listKnowledge: (tenantId: string) =>
+    request<KnowledgeChunkSummary[]>(`/api/onboarding/tenants/${tenantId}/knowledge`),
+
+  updateKnowledge: (
+    tenantId: string,
+    chunkId: string,
+    payload: { content: string; source_label?: string }
+  ) =>
+    request<KnowledgeChunkSummary>(
+      `/api/onboarding/tenants/${tenantId}/knowledge/${chunkId}`,
+      { method: "PATCH", body: JSON.stringify(payload) }
+    ),
+
+  deleteKnowledge: (tenantId: string, chunkId: string) =>
+    request<void>(`/api/onboarding/tenants/${tenantId}/knowledge/${chunkId}`, {
+      method: "DELETE",
+    }),
+
+  replaceKnowledge: (tenantId: string, payload: { content: string; source_label: string }) =>
+    request<{
+      tenant_id: string;
+      chunks_deactivated: number;
+      chunks_created: number;
+      chunk_ids: string[];
+    }>(`/api/onboarding/tenants/${tenantId}/knowledge/replace`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getServices: (tenantId: string) =>
+    request<ServicesSettings>(`/api/onboarding/tenants/${tenantId}/services`),
+
+  updateServices: (tenantId: string, services: ServiceDuration[], capacity: number) =>
+    request<ServicesSettings>(`/api/onboarding/tenants/${tenantId}/services`, {
+      method: "PUT",
+      body: JSON.stringify({ services, capacity }),
+    }),
+
+  getIntakeRules: (tenantId: string) =>
+    request<{ tenant_id: string; rules: ServiceIntakeRule[] }>(
+      `/api/onboarding/tenants/${tenantId}/intake-rules`
+    ),
+
+  updateIntakeRules: (tenantId: string, rules: ServiceIntakeRule[]) =>
+    request<{ tenant_id: string; rules: ServiceIntakeRule[] }>(
+      `/api/onboarding/tenants/${tenantId}/intake-rules`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ rules }),
+      }
+    ),
+
+  ingestText: (tenantId: string, payload: { source_label: string; content: string }) =>
+    request<{ chunks_created: number }>(`/api/onboarding/tenants/${tenantId}/knowledge/text`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  ingestUrl: (tenantId: string, payload: { url: string; source_label?: string }) =>
+    request<{ chunks_created: number }>(`/api/onboarding/tenants/${tenantId}/knowledge/url`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  uploadRateCard: (
+    tenantId: string,
+    payload: { filename: string; mime_type: string; content_base64: string }
+  ) =>
+    request<{ chunks_created: number }>(`/api/onboarding/tenants/${tenantId}/knowledge/upload`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  startGcalOAuth: (tenantId: string) =>
+    request<{ auth_url: string; state: string; configured: boolean }>(
+      `/api/onboarding/gcal/start?tenant_id=${encodeURIComponent(tenantId)}`
+    ),
+
+  connectWhatsApp: (
+    tenantId: string,
+    payload: {
+      code?: string;
+      waba_id?: string;
+      phone_number_id?: string;
+      display_phone?: string;
+      access_token?: string;
+    }
+  ) =>
+    request<{ status: string; subscribed_webhook: boolean }>(
+      `/api/onboarding/tenants/${tenantId}/whatsapp/connect`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  selectPlan: (
+    tenantId: string,
+    payload: { provider: "razorpay" | "dodo"; plan_tier: "starter" | "pro" }
+  ) =>
+    request<{
+      billing_provider: string;
+      plan_tier: string;
+      plan_status: PlanStatus;
+      checkout_hint: string;
+    }>(`/api/billing/tenants/${tenantId}/select-plan`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getDashboardOverview: (tenantId: string) =>
+    request<DashboardOverview>(`/api/dashboard/${tenantId}/overview`),
+
+  updateAutomationMode: (tenantId: string, automation_mode: AutomationMode) =>
+    request<{ tenant_id: string; automation_mode: AutomationMode }>(
+      `/api/dashboard/${tenantId}/mode`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ automation_mode }),
+      }
+    ),
+
+  listLeads: (tenantId: string, state?: LeadState | "ALL") => {
+    const query = state && state !== "ALL" ? `?state=${encodeURIComponent(state)}` : "";
+    return request<LeadLogItem[]>(`/api/dashboard/${tenantId}/leads${query}`);
+  },
+
+  listLeadMessages: (tenantId: string, leadId: string) =>
+    request<LeadMessageItem[]>(`/api/dashboard/${tenantId}/leads/${leadId}/messages`),
+
+  approveDraft: (
+    tenantId: string,
+    leadId: string,
+    messageId: string,
+    editedContent?: string
+  ) =>
+    request<LeadMessageItem>(
+      `/api/dashboard/${tenantId}/leads/${leadId}/drafts/${messageId}/approve`,
+      {
+        method: "POST",
+        body: JSON.stringify(
+          editedContent !== undefined ? { edited_content: editedContent } : {}
+        ),
+      }
+    ),
+
+  sendOwnerReply: (
+    tenantId: string,
+    leadId: string,
+    payload: { content: string; hand_back_to_ai: boolean }
+  ) =>
+    request<{
+      message: LeadMessageItem;
+      lead_state: LeadState;
+      escalation_reason: string | null;
+    }>(`/api/dashboard/${tenantId}/leads/${leadId}/reply`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getChatHistory: (tenantId: string, customerPhone: string) =>
+    request<WebChatHistoryResponse>(
+      `/api/chat/${tenantId}/history?customer_phone=${encodeURIComponent(customerPhone)}`
+    ),
+
+  sendChatMessage: (
+    tenantId: string,
+    payload: { customer_phone: string; customer_name?: string; message: string }
+  ) =>
+    request<WebChatMessageResponse>(`/api/chat/${tenantId}/messages`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getAdminOverview: () => request<AdminOverviewResponse>("/api/admin/overview"),
+
+  getPublicBusiness: (slug: string) =>
+    request<PublicBusinessProfile>(`/api/public/${encodeURIComponent(slug)}`),
+
+  createPublicVisitorSession: (slug: string, visitorId?: string) =>
+    request<PublicVisitorSession>(`/api/public/${encodeURIComponent(slug)}/session`, {
+      method: "POST",
+      body: JSON.stringify(visitorId ? { visitor_id: visitorId } : {}),
+    }),
+
+  getPublicChatHistory: (slug: string, visitorToken: string) =>
+    request<PublicChatHistoryResponse>(`/api/public/${encodeURIComponent(slug)}/history`, {
+      headers: { "X-Visitor-Token": visitorToken },
+    }),
+
+  sendPublicChatMessage: (
+    slug: string,
+    visitorToken: string,
+    payload: { message: string; customer_name?: string; customer_phone?: string }
+  ) =>
+    request<PublicChatMessageResponse>(`/api/public/${encodeURIComponent(slug)}/messages`, {
+      method: "POST",
+      headers: { "X-Visitor-Token": visitorToken },
+      body: JSON.stringify(payload),
+    }),
+  listAppointments: (tenantId: string, params?: { start?: string; days?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.start) qs.set("start", params.start);
+    if (params?.days) qs.set("days", String(params.days));
+    const suffix = qs.toString() ? `?${qs}` : "";
+    return request<AppointmentListResponse>(`/api/dashboard/${tenantId}/appointments${suffix}`);
+  },
+
+  createAppointment: (tenantId: string, payload: AppointmentCreatePayload) =>
+    request<OwnerAppointmentItem>(`/api/dashboard/${tenantId}/appointments`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  cancelAppointment: (tenantId: string, appointmentId: string) =>
+    request<OwnerAppointmentItem>(
+      `/api/dashboard/${tenantId}/appointments/${appointmentId}/cancel`,
+      { method: "POST" }
+    ),
+
+  rescheduleAppointment: (
+    tenantId: string,
+    appointmentId: string,
+    payload: { start_iso: string; end_iso?: string; duration_minutes?: number }
+  ) =>
+    request<OwnerAppointmentItem>(`/api/dashboard/${tenantId}/appointments/${appointmentId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+};

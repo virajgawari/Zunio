@@ -1,0 +1,251 @@
+"""Authentication & Public Visitor Session API endpoints (Task 5.1)."""
+
+from __future__ import annotations
+
+import secrets
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.onboarding import TenantResponse, serialize_tenant
+from app.core.auth import (
+    SESSION_COOKIE_NAME,
+    AuthClaims,
+    create_access_token,
+    create_visitor_token,
+    ensure_unique_slug,
+    hash_password,
+    require_authenticated_vendor,
+    verify_password,
+)
+from app.core.config import Settings, get_settings
+from app.core.db import get_db
+from app.core.models import AutomationMode, PlanStatus, Tenant
+from app.services.gcal import DEFAULT_WORKING_HOURS
+
+router = APIRouter(prefix="/api/auth", tags=["auth"])
+public_session_router = APIRouter(prefix="/api/public", tags=["public-session"])
+
+
+# ---------------------------------------------------------------------------
+# Schemas
+# ---------------------------------------------------------------------------
+
+
+class RegisterRequest(BaseModel):
+    business_name: str = Field(min_length=2, max_length=160)
+    business_category: str = Field(default="clinic", max_length=64)
+    timezone: str = Field(default="Asia/Kolkata", max_length=64)
+    owner_name: str = Field(min_length=2, max_length=120)
+    owner_email: str = Field(min_length=5, max_length=255)
+    owner_whatsapp_phone: str = Field(min_length=7, max_length=32)
+    password: str = Field(min_length=8, max_length=128)
+    public_slug: str | None = Field(default=None, max_length=64)
+    working_hours: dict[str, list[str]] = Field(
+        default_factory=lambda: {k: list(v) for k, v in DEFAULT_WORKING_HOURS.items()}
+    )
+    plan_tier: str = Field(default="starter", max_length=32)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=255)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class AuthTokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    tenant: TenantResponse
+
+
+class VisitorSessionRequest(BaseModel):
+    visitor_id: str | None = Field(default=None, min_length=3, max_length=64)
+
+
+class VisitorSessionResponse(BaseModel):
+    visitor_token: str
+    token_type: str = "bearer"
+    visitor_id: str
+    slug: str
+    tenant_id: uuid.UUID
+    expires_in: int
+
+
+def _set_session_cookie(response: Response, token: str, settings: Settings) -> None:
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        secure=settings.app_env.strip().lower() == "production",
+        samesite="lax",
+        max_age=settings.jwt_expire_minutes * 60,
+        path="/",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Vendor Auth Endpoints
+# ---------------------------------------------------------------------------
+
+
+@router.post("/register", response_model=AuthTokenResponse, status_code=status.HTTP_201_CREATED)
+async def register_vendor(
+    payload: RegisterRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> AuthTokenResponse:
+    """Create a new tenant with owner credentials, unique public_slug, and issue JWT."""
+    normalized_email = payload.owner_email.strip().lower()
+    existing = await db.execute(select(Tenant).where(Tenant.owner_email == normalized_email))
+    if existing.scalar_one_or_none() is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists.",
+        )
+
+    slug = await ensure_unique_slug(
+        db,
+        payload.business_name,
+        preferred_slug=payload.public_slug,
+    )
+    founder_email = settings.founder_admin_email.strip().lower()
+    role = "admin" if (founder_email and normalized_email == founder_email) else "vendor"
+    now = datetime.now(UTC)
+
+    tenant = Tenant(
+        id=uuid.uuid4(),
+        business_name=payload.business_name.strip(),
+        business_category=payload.business_category.strip() or "clinic",
+        timezone=payload.timezone.strip() or "Asia/Kolkata",
+        owner_name=payload.owner_name.strip(),
+        owner_email=normalized_email,
+        owner_whatsapp_phone=payload.owner_whatsapp_phone.strip(),
+        public_slug=slug,
+        owner_password_hash=hash_password(payload.password),
+        role=role,
+        service_intake_rules=[],
+        monthly_token_cap=500000,
+        working_hours=payload.working_hours,
+        automation_mode=AutomationMode.DRAFT,
+        plan_tier=payload.plan_tier.strip() or "starter",
+        plan_status=PlanStatus.TRIAL,
+        trial_ends_at=now + timedelta(days=7),
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(tenant)
+    await db.commit()
+    await db.refresh(tenant)
+
+    token = create_access_token(
+        tenant_id=tenant.id,
+        email=tenant.owner_email,
+        role=tenant.role,
+        settings=settings,
+    )
+    _set_session_cookie(response, token, settings)
+    return AuthTokenResponse(
+        access_token=token,
+        expires_in=settings.jwt_expire_minutes * 60,
+        tenant=serialize_tenant(tenant),
+    )
+
+
+@router.post("/login", response_model=AuthTokenResponse)
+async def login_vendor(
+    payload: LoginRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> AuthTokenResponse:
+    """Authenticate an existing tenant owner and issue JWT + HTTP-only cookie."""
+    normalized_email = payload.email.strip().lower()
+    result = await db.execute(select(Tenant).where(Tenant.owner_email == normalized_email))
+    tenant = result.scalar_one_or_none()
+    if tenant is None or not verify_password(payload.password, tenant.owner_password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    token = create_access_token(
+        tenant_id=tenant.id,
+        email=tenant.owner_email,
+        role=tenant.role or "vendor",
+        settings=settings,
+    )
+    _set_session_cookie(response, token, settings)
+    return AuthTokenResponse(
+        access_token=token,
+        expires_in=settings.jwt_expire_minutes * 60,
+        tenant=serialize_tenant(tenant),
+    )
+
+
+@router.post("/logout")
+async def logout_vendor(response: Response) -> dict[str, str]:
+    """Clear the HTTP-only vendor session cookie."""
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return {"status": "logged_out"}
+
+
+@router.get("/me", response_model=TenantResponse)
+async def get_authenticated_me(
+    claims: AuthClaims = Depends(require_authenticated_vendor),
+    db: AsyncSession = Depends(get_db),
+) -> TenantResponse:
+    """Return the authenticated tenant profile."""
+    result = await db.execute(select(Tenant).where(Tenant.id == claims.tenant_id))
+    tenant = result.scalar_one_or_none()
+    if tenant is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found.")
+    return serialize_tenant(tenant)
+
+
+# ---------------------------------------------------------------------------
+# Public Visitor Session Token Endpoint
+# ---------------------------------------------------------------------------
+
+
+@public_session_router.post("/{slug}/session", response_model=VisitorSessionResponse)
+async def create_public_visitor_session(
+    slug: str,
+    payload: VisitorSessionRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> VisitorSessionResponse:
+    """Issue a short-lived signed Visitor Session Token scoped strictly to (tenant_id, visitor_id)."""
+    normalized_slug = slug.strip().lower()
+    result = await db.execute(select(Tenant).where(Tenant.public_slug == normalized_slug))
+    tenant = result.scalar_one_or_none()
+    if tenant is None or tenant.public_slug != normalized_slug:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Business not found.",
+        )
+
+    visitor_id = (
+        payload.visitor_id.strip()
+        if payload and payload.visitor_id and payload.visitor_id.strip()
+        else f"web_{secrets.token_hex(8)}"
+    )
+    token = create_visitor_token(
+        tenant_id=tenant.id,
+        visitor_id=visitor_id,
+        slug=normalized_slug,
+        settings=settings,
+    )
+    return VisitorSessionResponse(
+        visitor_token=token,
+        visitor_id=visitor_id,
+        slug=normalized_slug,
+        tenant_id=tenant.id,
+        expires_in=settings.visitor_token_expire_minutes * 60,
+    )

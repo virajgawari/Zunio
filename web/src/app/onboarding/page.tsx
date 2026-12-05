@@ -1,0 +1,1415 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import { QrReceptionKit } from "@/components/QrReceptionKit";
+import {
+  api,
+  ApiError,
+  type KnowledgeChunkSummary,
+  type ServiceDuration,
+  type ServiceIntakeRule,
+  type Tenant,
+} from "@/lib/api";
+
+const INTAKE_RULE_PRESETS: ReadonlyArray<{ label: string; rule: ServiceIntakeRule }> = [
+  {
+    label: "+ Clinic: First visit or follow-up?",
+    rule: {
+      service_keyword: "Consultation",
+      question: "Is this your first visit or a follow-up, and do you have any swelling or pain?",
+      required: true,
+    },
+  },
+  {
+    label: "+ Salon: Any allergies or recent dye?",
+    rule: {
+      service_keyword: "Keratin",
+      question: "Have you had any scalp allergies, henna, or box dye in the last 30 days?",
+      required: true,
+    },
+  },
+  {
+    label: "+ All Services: Quick pre-visit note",
+    rule: {
+      service_keyword: "All Services",
+      question: "Is this your first visit with us, and are there any allergies we should know about?",
+      required: true,
+    },
+  },
+];
+
+const STEPS = [
+  { id: 1, num: "1", title: "Business Details", subtitle: "Name & open hours" },
+  { id: 2, num: "2", title: "Prices & FAQs", subtitle: "Rate card & QR code" },
+  { id: 3, num: "3", title: "Calendar Sync", subtitle: "Optional · Coming soon" },
+  { id: 4, num: "4", title: "WhatsApp & Plan", subtitle: "Optional · Choose plan" },
+] as const;
+
+const DEFAULT_HOURS: Record<string, string[]> = {
+  mon: ["10:00", "19:00"],
+  tue: ["10:00", "19:00"],
+  wed: ["10:00", "19:00"],
+  thu: ["10:00", "19:00"],
+  fri: ["10:00", "19:00"],
+  sat: ["10:00", "19:00"],
+};
+
+export default function OnboardingPage() {
+  const [step, setStep] = useState<number>(1);
+  const [existingTenants, setExistingTenants] = useState<Tenant[]>([]);
+  const [activeTenant, setActiveTenant] = useState<Tenant | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // Step 1 form
+  const [businessName, setBusinessName] = useState("");
+  const [category, setCategory] = useState("clinic");
+  const [timezone, setTimezone] = useState("Asia/Kolkata");
+  const [ownerName, setOwnerName] = useState("");
+  const [ownerEmail, setOwnerEmail] = useState("");
+  const [ownerPhone, setOwnerPhone] = useState("+91");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [openTime, setOpenTime] = useState("10:00");
+  const [closeTime, setCloseTime] = useState("19:00");
+
+  // Step 2 knowledge & pre-visit intake rules
+  const [ingestTab, setIngestTab] = useState<"text" | "url" | "file">("text");
+  const [rateCardLabel, setRateCardLabel] = useState("Primary Rate Card");
+  const [rateCardText, setRateCardText] = useState("");
+  const [rateCardUrl, setRateCardUrl] = useState("");
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [chunks, setChunks] = useState<KnowledgeChunkSummary[]>([]);
+  const [editingChunkId, setEditingChunkId] = useState<string | null>(null);
+  const [editingChunkText, setEditingChunkText] = useState("");
+  const [intakeRules, setIntakeRules] = useState<ServiceIntakeRule[]>([]);
+  const [newRuleService, setNewRuleService] = useState("");
+  const [newRuleQuestion, setNewRuleQuestion] = useState("");
+  const [newRuleRequired, setNewRuleRequired] = useState(true);
+  const [savingIntake, setSavingIntake] = useState(false);
+  const [services, setServices] = useState<ServiceDuration[]>([]);
+  const [capacity, setCapacity] = useState(1);
+  const [newServiceName, setNewServiceName] = useState("");
+  const [newServiceMinutes, setNewServiceMinutes] = useState("30");
+  const [savingServices, setSavingServices] = useState(false);
+
+  // Step 3 GCal
+  const [gcalAuthUrl, setGcalAuthUrl] = useState<string | null>(null);
+  const [gcalConfigured, setGcalConfigured] = useState<boolean>(false);
+
+  // Step 4 WhatsApp v4 & Billing
+  const [waWabaId, setWaWabaId] = useState("");
+  const [waPhoneId, setWaPhoneId] = useState("");
+  const [waDisplayPhone, setWaDisplayPhone] = useState("");
+  const [waAuthCode, setWaAuthCode] = useState("");
+  const [waToken, setWaToken] = useState("");
+  const [billingRegion, setBillingRegion] = useState<"razorpay" | "dodo">("razorpay");
+  const [planTier, setPlanTier] = useState<"starter" | "pro">("starter");
+  const [planMessage, setPlanMessage] = useState<string | null>(null);
+
+  // A logged-in vendor resumes their own workspace; only admins get the tenant picker.
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .me()
+      .then((me) => {
+        if (cancelled) return;
+        setActiveTenant(me);
+        setStep(2);
+        if (me.role === "admin") {
+          api
+            .listTenants()
+            .then((list) => {
+              if (!cancelled) setExistingTenants(list);
+            })
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!activeTenant) return;
+    api
+      .listKnowledge(activeTenant.id)
+      .then(setChunks)
+      .catch(() => setChunks([]));
+    setIntakeRules(activeTenant.service_intake_rules ?? []);
+    api
+      .getIntakeRules(activeTenant.id)
+      .then((res) => setIntakeRules(res.rules))
+      .catch(() => {});
+    setServices(activeTenant.service_catalog ?? []);
+    setCapacity(activeTenant.capacity ?? 1);
+    api
+      .getServices(activeTenant.id)
+      .then((res) => {
+        setServices(res.services);
+        setCapacity(res.capacity);
+      })
+      .catch(() => {});
+  }, [activeTenant]);
+
+  const handleSelectExisting = (tenantId: string) => {
+    const found = existingTenants.find((t) => t.id === tenantId) ?? null;
+    setActiveTenant(found);
+    setError(null);
+    setNotice(found ? `Loaded workspace for ${found.business_name}.` : null);
+    if (found) setStep(2);
+  };
+
+  const handleCreateTenant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    if (password.length < 8) {
+      setError("Password must be at least 8 characters.");
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError("Passwords do not match.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const hours: Record<string, string[]> = {};
+      for (const day of Object.keys(DEFAULT_HOURS)) {
+        hours[day] = [openTime, closeTime];
+      }
+      const { tenant: created } = await api.register({
+        business_name: businessName,
+        business_category: category,
+        timezone,
+        owner_name: ownerName,
+        owner_email: ownerEmail,
+        owner_whatsapp_phone: ownerPhone,
+        password,
+        working_hours: hours,
+      });
+      setPassword("");
+      setConfirmPassword("");
+      setActiveTenant(created);
+      setExistingTenants((prev) => [created, ...prev]);
+      setNotice(`Workspace created for ${created.business_name} (7-day trial, Draft Mode).`);
+      setStep(2);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to create business profile.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleIngest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeTenant) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      let res: { chunks_created: number };
+      if (ingestTab === "text") {
+        res = await api.ingestText(activeTenant.id, {
+          source_label: rateCardLabel,
+          content: rateCardText,
+        });
+        setRateCardText("");
+      } else if (ingestTab === "url") {
+        res = await api.ingestUrl(activeTenant.id, {
+          url: rateCardUrl,
+          source_label: rateCardLabel || undefined,
+        });
+        setRateCardUrl("");
+      } else {
+        if (!selectedFile) {
+          setError("Choose a PDF or image rate card first.");
+          setBusy(false);
+          return;
+        }
+        const base64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const raw = String(reader.result ?? "");
+            const commaIdx = raw.indexOf(",");
+            resolve(commaIdx >= 0 ? raw.slice(commaIdx + 1) : raw);
+          };
+          reader.onerror = () => reject(new Error("Could not read file."));
+          reader.readAsDataURL(selectedFile);
+        });
+        res = await api.uploadRateCard(activeTenant.id, {
+          filename: selectedFile.name,
+          mime_type: selectedFile.type || "application/pdf",
+          content_base64: base64,
+        });
+        setSelectedFile(null);
+      }
+
+      const refreshed = await api.listKnowledge(activeTenant.id);
+      setChunks(refreshed);
+      setNotice(`Indexed ${res.chunks_created} verified knowledge chunk(s).`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Knowledge ingestion failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const refreshChunks = async (tenantId: string) => {
+    setChunks(await api.listKnowledge(tenantId));
+  };
+
+  const handleSaveChunkEdit = async (chunkId: string) => {
+    if (!activeTenant) return;
+    const content = editingChunkText.trim();
+    if (!content) {
+      setError("Entry text cannot be empty. Use Delete to remove it.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await api.updateKnowledge(activeTenant.id, chunkId, { content });
+      await refreshChunks(activeTenant.id);
+      setEditingChunkId(null);
+      setEditingChunkText("");
+      setNotice("Entry updated.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not update entry.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteChunk = async (chunkId: string) => {
+    if (!activeTenant) return;
+    if (!window.confirm("Delete this entry? The assistant will stop using it.")) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await api.deleteKnowledge(activeTenant.id, chunkId);
+      await refreshChunks(activeTenant.id);
+      if (editingChunkId === chunkId) setEditingChunkId(null);
+      setNotice("Entry deleted.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not delete entry.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReplaceRateCard = async () => {
+    if (!activeTenant) return;
+    const content = rateCardText.trim();
+    const label = rateCardLabel.trim();
+    if (!content || !label) {
+      setError("Paste the new rate card text and give it a label before replacing.");
+      return;
+    }
+    if (
+      !window.confirm(
+        "Replace ALL saved prices & FAQs with this text? Old entries will no longer be used."
+      )
+    )
+      return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.replaceKnowledge(activeTenant.id, { content, source_label: label });
+      setRateCardText("");
+      await refreshChunks(activeTenant.id);
+      setNotice(`Rate card replaced (${res.chunks_deactivated} old entr${res.chunks_deactivated === 1 ? "y" : "ies"} retired).`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not replace rate card.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddIntakeRule = () => {
+    const kw = newRuleService.trim();
+    const q = newRuleQuestion.trim();
+    if (!kw || q.length < 3) {
+      setError("Enter both a service keyword and a pre-visit question (at least 3 characters).");
+      return;
+    }
+    setError(null);
+    setIntakeRules((prev) => [...prev, { service_keyword: kw, question: q, required: newRuleRequired }]);
+    setNewRuleService("");
+    setNewRuleQuestion("");
+    setNewRuleRequired(true);
+  };
+
+  const handleApplyIntakePreset = (preset: ServiceIntakeRule) => {
+    setError(null);
+    setIntakeRules((prev) => {
+      const exists = prev.some(
+        (r) =>
+          r.service_keyword.toLowerCase() === preset.service_keyword.toLowerCase() &&
+          r.question.toLowerCase() === preset.question.toLowerCase()
+      );
+      return exists ? prev : [...prev, { ...preset }];
+    });
+  };
+
+  const handleRemoveIntakeRule = (index: number) => {
+    setIntakeRules((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  const handleSaveIntakeRules = async () => {
+    if (!activeTenant) return;
+    setSavingIntake(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.updateIntakeRules(activeTenant.id, intakeRules);
+      setIntakeRules(res.rules);
+      const updatedTenant: Tenant = { ...activeTenant, service_intake_rules: res.rules };
+      setActiveTenant(updatedTenant);
+      setExistingTenants((prev) =>
+        prev.map((t) => (t.id === updatedTenant.id ? updatedTenant : t))
+      );
+      setNotice(
+        `Saved ${res.rules.length} pre-visit safety & intake rule(s) for ${activeTenant.business_name}.`
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to save pre-visit intake rules.");
+    } finally {
+      setSavingIntake(false);
+    }
+  };
+
+  const handleAddService = () => {
+    const name = newServiceName.trim();
+    const minutes = Number.parseInt(newServiceMinutes, 10);
+    if (!name || !Number.isFinite(minutes) || minutes < 5 || minutes > 720) {
+      setError("Enter a service name and how long it takes (5 to 720 minutes).");
+      return;
+    }
+    setError(null);
+    setServices((prev) => [
+      ...prev.filter((s) => s.service_keyword.toLowerCase() !== name.toLowerCase()),
+      { service_keyword: name, duration_minutes: minutes },
+    ]);
+    setNewServiceName("");
+    setNewServiceMinutes("30");
+  };
+
+  const handleSaveServices = async () => {
+    if (!activeTenant) return;
+    const cap = Math.min(50, Math.max(1, Math.round(capacity) || 1));
+    setSavingServices(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.updateServices(activeTenant.id, services, cap);
+      setServices(res.services);
+      setCapacity(res.capacity);
+      const updatedTenant: Tenant = {
+        ...activeTenant,
+        service_catalog: res.services,
+        capacity: res.capacity,
+      };
+      setActiveTenant(updatedTenant);
+      setExistingTenants((prev) =>
+        prev.map((t) => (t.id === updatedTenant.id ? updatedTenant : t))
+      );
+      setNotice(
+        `Saved ${res.services.length} service time(s); ${res.capacity} customer(s) can be served at once.`
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to save service times.");
+    } finally {
+      setSavingServices(false);
+    }
+  };
+
+  const handleStartGcal = async () => {
+    if (!activeTenant) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.startGcalOAuth(activeTenant.id);
+      setGcalAuthUrl(res.auth_url);
+      setGcalConfigured(res.configured);
+      if (res.configured) {
+        window.open(res.auth_url, "_blank", "noopener,noreferrer");
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not initialize Google Calendar OAuth.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConnectWhatsApp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeTenant) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.connectWhatsApp(activeTenant.id, {
+        code: waAuthCode.trim() || undefined,
+        waba_id: waWabaId.trim() || undefined,
+        phone_number_id: waPhoneId.trim() || undefined,
+        display_phone: waDisplayPhone.trim() || undefined,
+        access_token: waToken.trim() || undefined,
+      });
+      setActiveTenant({
+        ...activeTenant,
+        waba_id: waWabaId || activeTenant.waba_id,
+        whatsapp_phone_id: waPhoneId || activeTenant.whatsapp_phone_id,
+        whatsapp_display_phone: waDisplayPhone || activeTenant.whatsapp_display_phone,
+        whatsapp_connected: true,
+      });
+      setNotice(
+        res.subscribed_webhook
+          ? "WhatsApp Cloud API v4 connected & webhook subscribed."
+          : "WhatsApp Cloud API v4 credentials encrypted and saved."
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "WhatsApp connection failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSelectPlan = async () => {
+    if (!activeTenant) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.selectPlan(activeTenant.id, {
+        provider: billingRegion,
+        plan_tier: planTier,
+      });
+      setActiveTenant({
+        ...activeTenant,
+        billing_provider: res.billing_provider,
+        plan_tier: res.plan_tier,
+        plan_status: res.plan_status,
+      });
+      setPlanMessage(res.checkout_hint);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to save billing plan.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const inputClass =
+    "mt-1.5 w-full rounded-xl border border-[#E2D9CE] bg-[#FCFBF9] px-3.5 py-2.5 text-sm text-[#1F1C18] placeholder:text-[#9A9186] focus:border-[#1B4332] focus:bg-white focus:outline-none transition-colors";
+
+  return (
+    <main className="mx-auto max-w-5xl px-5 py-9 sm:px-8">
+      <div className="flex flex-wrap items-end justify-between gap-4 pb-6">
+        <div>
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-[#1F1C18] sm:text-3xl">
+            Business Setup &amp; Price List
+          </h1>
+          <p className="mt-1 text-sm text-[#6B645C]">
+            Finish Steps 1 &amp; 2 to get your live booking link and printable QR code.
+          </p>
+        </div>
+
+        {existingTenants.length > 0 && (
+          <div className="flex shrink-0 items-center gap-2">
+            <label htmlFor="resume-tenant" className="text-xs font-medium text-[#6B645C]">
+              Edit existing
+            </label>
+            <select
+              id="resume-tenant"
+              value={activeTenant?.id ?? ""}
+              onChange={(e) => handleSelectExisting(e.target.value)}
+              className="rounded-full border border-[#E2D9CE] bg-white px-3.5 py-1.5 text-xs font-medium text-[#1F1C18] focus:border-[#1B4332] focus:outline-none"
+            >
+              <option value="">+ New business</option>
+              {existingTenants.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.business_name} ({t.plan_status})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+      </div>
+
+      {/* Warm Horizontal Stepper */}
+      <ol className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        {STEPS.map((s) => {
+          const isCurrent = step === s.id;
+          const isLocked = s.id > 1 && !activeTenant;
+          return (
+            <li key={s.id}>
+              <button
+                type="button"
+                disabled={isLocked}
+                onClick={() => setStep(s.id)}
+                className={`w-full rounded-2xl border px-4 py-3 text-left transition-all ${
+                  isCurrent
+                    ? "border-[#1B4332] bg-white shadow-[0_1px_2px_rgba(31,28,24,0.05),0_8px_20px_-12px_rgba(27,67,50,0.22)]"
+                    : isLocked
+                      ? "cursor-not-allowed border-[#EAE3D9] bg-[#F2EDE6]/60 opacity-60"
+                      : "border-[#E6DFD5] bg-white/80 hover:border-[#CFC4B5] hover:bg-white"
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-semibold ${
+                      isCurrent ? "bg-[#1B4332] text-white" : "bg-[#EFEAE2] text-[#6B645C]"
+                    }`}
+                  >
+                    {s.num}
+                  </span>
+                  <span className="truncate text-xs font-semibold text-[#1F1C18]">{s.title}</span>
+                </div>
+                <p className="mt-1 truncate text-[11px] text-[#7A7268]">{s.subtitle}</p>
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+
+      {/* Main Form Card */}
+      <section className="card-elevated mt-6 rounded-3xl p-6 sm:p-8">
+        {error && (
+          <div
+            role="alert"
+            className="mb-5 rounded-2xl border border-[#F5C2B4] bg-[#FDF2EE] px-4 py-3 text-sm text-[#9A3412]"
+          >
+            {error}
+          </div>
+        )}
+        {notice && (
+          <div className="mb-5 rounded-2xl border border-[#CBE4D3] bg-[#E8F3EC] px-4 py-3 text-sm text-[#1B4332]">
+            {notice}
+          </div>
+        )}
+
+        {/* STEP 1 */}
+        {step === 1 && (
+          <form onSubmit={handleCreateTenant} className="space-y-5">
+            <div>
+              <h2 className="text-base font-semibold text-[#111827]">
+                Tell us about your business
+              </h2>
+              <p className="mt-1 text-sm text-[#6B7280]">
+                Customers will only be offered appointment slots within the open hours you set
+                below.
+              </p>
+              <p className="mt-1 text-sm text-[#6B7280]">
+                Already set up?{" "}
+                <Link
+                  href="/login?next=/onboarding"
+                  className="font-semibold text-[#1B4332] hover:underline"
+                >
+                  Log in
+                </Link>
+              </p>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="block">
+                <span className="text-xs font-medium text-[#374151]">Business name</span>
+                <input
+                  required
+                  value={businessName}
+                  onChange={(e) => setBusinessName(e.target.value)}
+                  placeholder="SmileCare Dental Clinic"
+                  className={inputClass}
+                />
+              </label>
+
+              <label className="block">
+                <span className="text-xs font-medium text-[#374151]">Category</span>
+                <select
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                  className={inputClass}
+                >
+                  <option value="clinic">Dental / Medical Clinic</option>
+                  <option value="salon">Hair &amp; Beauty Salon</option>
+                  <option value="spa">Wellness Spa</option>
+                  <option value="consultant">Independent Consultant</option>
+                </select>
+              </label>
+
+              <label className="block">
+                <span className="text-xs font-medium text-[#374151]">Owner full name</span>
+                <input
+                  required
+                  value={ownerName}
+                  onChange={(e) => setOwnerName(e.target.value)}
+                  placeholder="Dr. Ananya Rao"
+                  className={inputClass}
+                />
+              </label>
+
+              <label className="block">
+                <span className="text-xs font-medium text-[#374151]">Owner email</span>
+                <input
+                  required
+                  type="email"
+                  value={ownerEmail}
+                  onChange={(e) => setOwnerEmail(e.target.value)}
+                  placeholder="ananya@smilecare.in"
+                  className={inputClass}
+                />
+              </label>
+
+              <label className="block">
+                <span className="text-xs font-medium text-[#374151]">
+                  Your WhatsApp / Mobile Number
+                </span>
+                <input
+                  required
+                  value={ownerPhone}
+                  onChange={(e) => setOwnerPhone(e.target.value)}
+                  placeholder="+919820012345"
+                  className={`${inputClass} font-mono`}
+                />
+                <span className="mt-1 block text-[11px] text-[#6B7280]">
+                  Include country code (e.g. +91 for India)
+                </span>
+              </label>
+
+              <label className="block">
+                <span className="text-xs font-medium text-[#374151]">Password</span>
+                <input
+                  required
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={8}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className={inputClass}
+                />
+                <span className="mt-1 block text-[11px] text-[#6B7280]">
+                  At least 8 characters. You will use it to log in.
+                </span>
+              </label>
+
+              <label className="block">
+                <span className="text-xs font-medium text-[#374151]">Confirm password</span>
+                <input
+                  required
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={8}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  className={inputClass}
+                />
+              </label>
+
+              <label className="block">
+                <span className="text-xs font-medium text-[#374151]">Timezone</span>
+                <select
+                  value={timezone}
+                  onChange={(e) => setTimezone(e.target.value)}
+                  className={inputClass}
+                >
+                  <option value="Asia/Kolkata">Asia/Kolkata (IST)</option>
+                  <option value="Asia/Dubai">Asia/Dubai (GST)</option>
+                  <option value="Europe/London">Europe/London (GMT/BST)</option>
+                  <option value="America/New_York">America/New_York (EST/EDT)</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="border-t border-[#EFEAE2] pt-4">
+              <p className="text-xs font-medium text-[#3D3832]">Working hours (Mon – Sat)</p>
+              <div className="mt-2 flex items-center gap-3">
+                <input
+                  type="time"
+                  value={openTime}
+                  onChange={(e) => setOpenTime(e.target.value)}
+                  className="rounded-xl border border-[#E2D9CE] bg-[#FCFBF9] px-3.5 py-2 font-mono text-sm text-[#1F1C18] focus:border-[#1B4332] focus:bg-white focus:outline-none"
+                />
+                <span className="text-xs text-[#6B645C]">to</span>
+                <input
+                  type="time"
+                  value={closeTime}
+                  onChange={(e) => setCloseTime(e.target.value)}
+                  className="rounded-xl border border-[#E2D9CE] bg-[#FCFBF9] px-3.5 py-2 font-mono text-sm text-[#1F1C18] focus:border-[#1B4332] focus:bg-white focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end pt-2">
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded-full bg-[#1B4332] px-6 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-[#143326] disabled:opacity-50"
+              >
+                {busy ? "Creating..." : "Save & Continue to Price List →"}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* STEP 2 */}
+        {step === 2 && activeTenant && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-base font-semibold text-[#111827]">
+                Add your services, prices &amp; timings
+              </h2>
+              <p className="mt-1 text-sm text-[#6B7280]">
+                Your AI receptionist only quotes prices and timings you add here — it will never
+                guess or make up a price.
+              </p>
+            </div>
+
+            <div className="inline-flex rounded-full border border-[#E6DFD5] bg-[#EFEAE2] p-1">
+              {(
+                [
+                  ["text", "Paste Rate Card Text"],
+                  ["url", "Website URL"],
+                  ["file", "Upload PDF / Image"],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setIngestTab(key)}
+                  className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-all ${
+                    ingestTab === key
+                      ? "bg-white font-semibold text-[#1B4332] shadow-2xs"
+                      : "text-[#6B645C] hover:text-[#1F1C18]"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <form onSubmit={handleIngest} className="space-y-4">
+              {ingestTab !== "file" && (
+                <label className="block">
+                  <span className="text-xs font-medium text-[#374151]">Source label</span>
+                  <input
+                    value={rateCardLabel}
+                    onChange={(e) => setRateCardLabel(e.target.value)}
+                    placeholder="2026 Service Rate Card"
+                    className={inputClass}
+                  />
+                </label>
+              )}
+
+              {ingestTab === "text" && (
+                <label className="block">
+                  <span className="text-xs font-medium text-[#374151]">
+                    Services, exact prices &amp; timings
+                  </span>
+                  <textarea
+                    required
+                    rows={5}
+                    value={rateCardText}
+                    onChange={(e) => setRateCardText(e.target.value)}
+                    placeholder={
+                      "Teeth Scaling & Polishing: Rs. 1500 (30 mins)\nRoot Canal Consultation: Rs. 500\nTimings: Mon-Sat 10 AM to 7 PM (Sunday closed)"
+                    }
+                    className={inputClass}
+                  />
+                </label>
+              )}
+
+              {ingestTab === "url" && (
+                <label className="block">
+                  <span className="text-xs font-medium text-[#374151]">Website URL</span>
+                  <input
+                    required
+                    type="url"
+                    value={rateCardUrl}
+                    onChange={(e) => setRateCardUrl(e.target.value)}
+                    placeholder="https://yourclinic.in/services"
+                    className={inputClass}
+                  />
+                </label>
+              )}
+
+              {ingestTab === "file" && (
+                <label className="block">
+                  <span className="text-xs font-medium text-[#374151]">
+                    Rate card PDF or photo
+                  </span>
+                  <input
+                    type="file"
+                    accept="application/pdf,image/png,image/jpeg,image/webp"
+                    onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
+                    className="mt-1.5 block w-full rounded-md border border-dashed border-[#D1D5DB] bg-[#F9FAFB] px-4 py-5 text-sm text-[#6B7280]"
+                  />
+                </label>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="rounded-full bg-[#1B4332] px-5 py-2 text-sm font-semibold text-white hover:bg-[#143326] disabled:opacity-50"
+                >
+                  {busy ? "Saving..." : "Save to Price List"}
+                </button>
+                {ingestTab === "text" && chunks.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleReplaceRateCard}
+                    className="rounded-full border border-[#C25934] bg-white px-4 py-2 text-sm font-semibold text-[#C25934] hover:bg-[#FDF2EE] disabled:opacity-50"
+                  >
+                    Replace whole rate card
+                  </button>
+                )}
+
+                <div className="flex items-center gap-3">
+                  <Link
+                    href={`/chat?tenant=${activeTenant.id}`}
+                    className="rounded-full bg-[#E8F3EC] px-4 py-2 text-sm font-semibold text-[#1B4332] hover:bg-[#D8ECDF]"
+                  >
+                    Try Test Chat &rarr;
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => setStep(3)}
+                    className="text-xs font-medium text-[#6B645C] hover:text-[#1F1C18]"
+                  >
+                    More Options &rarr;
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            {/* Service durations & parallel capacity (Task 7.5) */}
+            <div className="space-y-4 rounded-2xl border border-[#E6DFD5] bg-[#FBF9F6] p-5">
+              <div>
+                <h3 className="text-sm font-semibold text-[#1F1C18]">
+                  How long each service takes
+                </h3>
+                <p className="mt-0.5 text-xs text-[#6B645C]">
+                  The AI offers slots that fit the service. Anything not listed is booked for 30
+                  minutes.
+                </p>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-12">
+                <label className="block sm:col-span-6">
+                  <span className="text-[11px] font-medium text-[#575049]">Service</span>
+                  <input
+                    value={newServiceName}
+                    onChange={(e) => setNewServiceName(e.target.value)}
+                    placeholder="e.g. Keratin, Haircut, Root Canal"
+                    className={inputClass}
+                  />
+                </label>
+                <label className="block sm:col-span-3">
+                  <span className="text-[11px] font-medium text-[#575049]">Minutes</span>
+                  <input
+                    type="number"
+                    min={5}
+                    max={720}
+                    step={5}
+                    value={newServiceMinutes}
+                    onChange={(e) => setNewServiceMinutes(e.target.value)}
+                    className={inputClass}
+                  />
+                </label>
+                <div className="flex items-end sm:col-span-3">
+                  <button
+                    type="button"
+                    onClick={handleAddService}
+                    className="w-full rounded-full border border-[#1B4332] bg-white px-3 py-2.5 text-xs font-semibold text-[#1B4332] transition-colors hover:bg-[#1B4332] hover:text-white"
+                  >
+                    Add Service
+                  </button>
+                </div>
+              </div>
+
+              {services.length > 0 && (
+                <ul className="divide-y divide-[#EFEAE2] rounded-2xl border border-[#E6DFD5] bg-white">
+                  {services.map((svc, idx) => (
+                    <li
+                      key={`${svc.service_keyword}-${idx}`}
+                      className="flex items-center justify-between gap-3 px-4 py-3 text-xs"
+                    >
+                      <span className="font-semibold text-[#1F1C18]">{svc.service_keyword}</span>
+                      <div className="flex items-center gap-4">
+                        <span className="text-[#575049]">{svc.duration_minutes} min</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setServices((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="text-xs font-medium text-[#C25934] hover:underline"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <label className="block max-w-xs">
+                <span className="text-[11px] font-medium text-[#575049]">
+                  Chairs / practitioners (customers you can serve at the same time)
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={capacity}
+                  onChange={(e) => setCapacity(Number.parseInt(e.target.value, 10) || 1)}
+                  className={inputClass}
+                />
+              </label>
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={savingServices}
+                  onClick={handleSaveServices}
+                  className="rounded-full bg-[#1B4332] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#143326] disabled:opacity-50"
+                >
+                  {savingServices ? "Saving..." : "Save Service Times"}
+                </button>
+              </div>
+            </div>
+
+            {/* Pre-Visit Safety & Intake Rules (Task 6.2) */}
+            <div className="space-y-4 rounded-2xl border border-[#E6DFD5] bg-[#FBF9F6] p-5">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <h3 className="text-sm font-semibold text-[#1F1C18]">
+                    Pre-Visit Safety &amp; Intake Questions (Optional)
+                  </h3>
+                  <p className="mt-0.5 text-xs text-[#6B645C]">
+                    Add 1 quick question per service (e.g., allergies for a salon or first-visit
+                    check for a clinic). The AI asks this before confirming a slot and saves the
+                    answer to appointment notes.
+                  </p>
+                </div>
+                <span className="shrink-0 rounded-full bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#575049] ring-1 ring-inset ring-[#E2D9CE]">
+                  {intakeRules.length} rule{intakeRules.length === 1 ? "" : "s"}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {INTAKE_RULE_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => handleApplyIntakePreset(preset.rule)}
+                    className="rounded-full border border-[#E2D9CE] bg-white px-3 py-1 text-xs font-medium text-[#3D3832] transition-colors hover:border-[#1B4332] hover:bg-[#E8F3EC] hover:text-[#1B4332]"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-12">
+                <label className="block sm:col-span-4">
+                  <span className="text-[11px] font-medium text-[#575049]">Service keyword</span>
+                  <input
+                    value={newRuleService}
+                    onChange={(e) => setNewRuleService(e.target.value)}
+                    placeholder="e.g. Keratin, Root Canal, All Services"
+                    className={inputClass}
+                  />
+                </label>
+                <label className="block sm:col-span-6">
+                  <span className="text-[11px] font-medium text-[#575049]">
+                    Pre-visit question
+                  </span>
+                  <input
+                    value={newRuleQuestion}
+                    onChange={(e) => setNewRuleQuestion(e.target.value)}
+                    placeholder="e.g. Any scalp allergies or recent treatments?"
+                    className={inputClass}
+                  />
+                </label>
+                <div className="flex items-end sm:col-span-2">
+                  <button
+                    type="button"
+                    onClick={handleAddIntakeRule}
+                    className="w-full rounded-full border border-[#1B4332] bg-white px-3 py-2.5 text-xs font-semibold text-[#1B4332] transition-colors hover:bg-[#1B4332] hover:text-white"
+                  >
+                    Add Rule
+                  </button>
+                </div>
+              </div>
+
+              <label className="inline-flex items-center gap-2 text-xs text-[#575049]">
+                <input
+                  type="checkbox"
+                  checked={newRuleRequired}
+                  onChange={(e) => setNewRuleRequired(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-[#D4C9BA] accent-[#1B4332]"
+                />
+                Require answer before confirming slot
+              </label>
+
+              {intakeRules.length > 0 && (
+                <ul className="divide-y divide-[#EFEAE2] rounded-2xl border border-[#E6DFD5] bg-white">
+                  {intakeRules.map((rule, idx) => (
+                    <li
+                      key={`${rule.service_keyword}-${idx}`}
+                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-[#1F1C18]">
+                            {rule.service_keyword}
+                          </span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                              rule.required
+                                ? "bg-[#FDF2EE] text-[#C25934]"
+                                : "bg-[#EFEAE2] text-[#6B645C]"
+                            }`}
+                          >
+                            {rule.required ? "Required" : "Optional"}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-[#575049]">{rule.question}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveIntakeRule(idx)}
+                        className="text-xs font-medium text-[#C25934] hover:underline"
+                      >
+                        Remove
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={savingIntake}
+                  onClick={handleSaveIntakeRules}
+                  className="rounded-full bg-[#1B4332] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#143326] disabled:opacity-50"
+                >
+                  {savingIntake ? "Saving..." : "Save Intake Rules"}
+                </button>
+              </div>
+            </div>
+
+            <div className="border-t border-[#F3F4F6] pt-5">
+              <h3 className="text-xs font-semibold text-[#6B7280]">
+                Saved Price List &amp; FAQs ({chunks.length})
+              </h3>
+              {chunks.length === 0 ? (
+                <p className="mt-2 text-sm text-[#9CA3AF]">No prices or FAQs added yet.</p>
+              ) : (
+                <ul className="mt-3 divide-y divide-[#F3F4F6]">
+                  {chunks.map((chunk) => (
+                    <li key={chunk.id} className="py-3">
+                      <div className="flex items-center justify-between gap-3 text-xs text-[#6B7280]">
+                        <span className="font-medium text-[#111827]">{chunk.source_label}</span>
+                        <div className="flex items-center gap-3">
+                          <span className="uppercase">{chunk.source_type}</span>
+                          {editingChunkId !== chunk.id && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => {
+                                  setEditingChunkId(chunk.id);
+                                  setEditingChunkText(chunk.content);
+                                }}
+                                className="font-medium text-[#1B4332] hover:underline disabled:opacity-50"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleDeleteChunk(chunk.id)}
+                                className="font-medium text-[#C25934] hover:underline disabled:opacity-50"
+                              >
+                                Delete
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      {editingChunkId === chunk.id ? (
+                        <div className="mt-2 space-y-2">
+                          <textarea
+                            value={editingChunkText}
+                            onChange={(e) => setEditingChunkText(e.target.value)}
+                            rows={5}
+                            aria-label={`Edit ${chunk.source_label}`}
+                            className={inputClass}
+                          />
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                setEditingChunkId(null);
+                                setEditingChunkText("");
+                              }}
+                              className="rounded-full px-3 py-1.5 text-xs font-medium text-[#6B645C] hover:text-[#1F1C18]"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleSaveChunkEdit(chunk.id)}
+                              className="rounded-full bg-[#1B4332] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#143326] disabled:opacity-50"
+                            >
+                              {busy ? "Saving..." : "Save"}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="mt-1 whitespace-pre-line text-sm text-[#4B5563]">
+                          {chunk.content}
+                        </p>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            {activeTenant.public_slug && (
+              <div className="border-t border-[#F3F4F6] pt-5">
+                <QrReceptionKit
+                  businessName={activeTenant.business_name}
+                  businessCategory={activeTenant.business_category}
+                  publicSlug={activeTenant.public_slug}
+                  compact
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* STEP 3 */}
+        {step === 3 && activeTenant && (
+          <div className="space-y-5">
+            <div>
+              <span className="inline-block rounded-full bg-[#ECFDF5] px-2.5 py-0.5 text-[11px] font-medium text-[#065F46] ring-1 ring-inset ring-[#A7F3D0]">
+                Optional · You Can Skip This Step
+              </span>
+              <h2 className="mt-2 text-base font-semibold text-[#111827]">
+                Google Calendar Sync
+              </h2>
+              <p className="mt-1 text-sm text-[#6B7280]">
+                You do not need Google Calendar to start taking bookings today. Appointment slots
+                are already created automatically from your open hours in Step 1.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#E5E7EB] bg-[#F9FAFB] px-4 py-3.5">
+              <div>
+                <p className="text-sm font-medium text-[#111827]">
+                  Status:{" "}
+                  <span className={activeTenant.gcal_connected ? "text-[#059669]" : "text-[#6B7280]"}>
+                    {activeTenant.gcal_connected ? "Connected" : "Not connected (using business hours)"}
+                  </span>
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleStartGcal}
+                className="rounded-md border border-[#E5E7EB] bg-white px-3.5 py-1.5 text-xs font-medium text-[#374151] hover:bg-[#F3F4F6] disabled:opacity-50"
+              >
+                {busy ? "Preparing..." : "Connect Google Calendar"}
+              </button>
+            </div>
+
+            {gcalAuthUrl && !gcalConfigured && (
+              <p className="rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-3 text-xs text-[#6B7280]">
+                Google Calendar sync is not enabled on this server yet. You can safely skip this
+                step — your booking slots already work automatically.
+              </p>
+            )}
+
+            <div className="flex items-center justify-between border-t border-[#F3F4F6] pt-4">
+              <button
+                type="button"
+                onClick={() => setStep(2)}
+                className="text-xs font-medium text-[#6B7280] hover:text-[#111827]"
+              >
+                &larr; Back to Prices &amp; FAQs
+              </button>
+              <button
+                type="button"
+                onClick={() => setStep(4)}
+                className="rounded-md bg-[#111827] px-4 py-2 text-xs font-medium text-white hover:bg-[#1F2937]"
+              >
+                Continue to Plan Selection &rarr;
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* STEP 4 */}
+        {step === 4 && activeTenant && (
+          <div className="space-y-6">
+            <div>
+              <span className="inline-block rounded-full bg-[#ECFDF5] px-2.5 py-0.5 text-[11px] font-medium text-[#065F46] ring-1 ring-inset ring-[#A7F3D0]">
+                Booking Link Active · WhatsApp Optional
+              </span>
+              <h2 className="mt-2 text-base font-semibold text-[#111827]">
+                Choose Your Plan
+              </h2>
+              <p className="mt-1 text-sm text-[#6B7280]">
+                Your booking link and QR code are ready to share right now. Select a plan below,
+                or{" "}
+                <Link href={`/chat?tenant=${activeTenant.id}`} className="font-medium text-[#111827] underline">
+                  try Test Chat
+                </Link>{" "}
+                first.
+              </p>
+            </div>
+
+            <details className="rounded-lg border border-[#E5E7EB] bg-[#F9FAFB] p-4">
+              <summary className="cursor-pointer text-xs font-semibold text-[#374151]">
+                Advanced: Connect WhatsApp Business API (Optional)
+              </summary>
+              <form onSubmit={handleConnectWhatsApp} className="mt-3 space-y-3">
+                <p className="text-xs text-[#6B7280]">
+                  Only needed if you already have Meta WhatsApp Cloud API credentials. Most local
+                  businesses start with the Booking Link &amp; Counter QR Code.
+                </p>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <input
+                    value={waWabaId}
+                    onChange={(e) => setWaWabaId(e.target.value)}
+                    placeholder="WABA ID"
+                    className={`${inputClass} font-mono`}
+                  />
+                  <input
+                    required
+                    value={waPhoneId}
+                    onChange={(e) => setWaPhoneId(e.target.value)}
+                    placeholder="Phone Number ID"
+                    className={`${inputClass} font-mono`}
+                  />
+                  <input
+                    value={waDisplayPhone}
+                    onChange={(e) => setWaDisplayPhone(e.target.value)}
+                    placeholder="Display Phone (+91...)"
+                    className={`${inputClass} font-mono`}
+                  />
+                  <input
+                    value={waAuthCode}
+                    onChange={(e) => setWaAuthCode(e.target.value)}
+                    placeholder="Embedded Signup v4 Code"
+                    className={`${inputClass} font-mono`}
+                  />
+                </div>
+                <input
+                  type="password"
+                  value={waToken}
+                  onChange={(e) => setWaToken(e.target.value)}
+                  placeholder="Or Permanent Access Token"
+                  className={`${inputClass} font-mono`}
+                />
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="rounded-md border border-[#E5E7EB] bg-white px-3.5 py-1.5 text-xs font-medium text-[#374151] hover:bg-[#F9FAFB]"
+                >
+                  Save WhatsApp Credentials
+                </button>
+              </form>
+            </details>
+
+            {/* Billing Selection */}
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold text-[#6B7280]">Billing Plan</p>
+                <div className="inline-flex rounded-md border border-[#E5E7EB] bg-[#F3F4F6] p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setBillingRegion("razorpay")}
+                    className={`rounded px-2.5 py-1 font-medium ${
+                      billingRegion === "razorpay" ? "bg-white text-[#111827] shadow-2xs" : "text-[#6B7280]"
+                    }`}
+                  >
+                    India (INR)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBillingRegion("dodo")}
+                    className={`rounded px-2.5 py-1 font-medium ${
+                      billingRegion === "dodo" ? "bg-white text-[#111827] shadow-2xs" : "text-[#6B7280]"
+                    }`}
+                  >
+                    Global (USD)
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                {(["starter", "pro"] as const).map((tier) => (
+                  <button
+                    key={tier}
+                    type="button"
+                    onClick={() => setPlanTier(tier)}
+                    className={`rounded-lg border p-4 text-left transition-colors ${
+                      planTier === tier
+                        ? "border-[#111827] bg-[#F9FAFB]"
+                        : "border-[#E5E7EB] bg-white hover:border-[#D1D5DB]"
+                    }`}
+                  >
+                    <p className="text-xs font-semibold uppercase text-[#6B7280]">{tier}</p>
+                    <p className="mt-1 text-xl font-semibold text-[#111827]">
+                      {billingRegion === "razorpay"
+                        ? tier === "starter"
+                          ? "₹999/mo"
+                          : "₹2,499/mo"
+                        : tier === "starter"
+                          ? "$39/mo"
+                          : "$89/mo"}
+                    </p>
+                  </button>
+                ))}
+              </div>
+
+              {planMessage && (
+                <p className="rounded-md bg-[#ECFDF5] px-3 py-2 text-xs text-[#065F46]">
+                  {planMessage}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleSelectPlan}
+                  className="rounded-md border border-[#E5E7EB] bg-white px-4 py-2 text-xs font-medium text-[#111827] hover:bg-[#F9FAFB]"
+                >
+                  Save Plan Selection
+                </button>
+                <Link
+                  href={`/chat?tenant=${activeTenant.id}`}
+                  className="rounded-md bg-[#111827] px-4 py-2 text-xs font-medium text-white hover:bg-[#1F2937]"
+                >
+                  Open Website Chat &rarr;
+                </Link>
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+    </main>
+  );
+}
