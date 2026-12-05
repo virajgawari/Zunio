@@ -1,0 +1,49 @@
+# Scheduled jobs for the backend (replaces Render cron services, which are paid).
+# Needs repo secrets: BACKEND_URL (e.g. https://zeroleak-backend.onrender.com) and CRON_SECRET
+# (same value as CRON_SECRET on the Render backend).
+# GitHub may delay scheduled runs by several minutes; the free Render backend may also need
+# ~60s to wake up, hence the long timeout and retries.
+name: backend-cron
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"   # reminders every 15 min; chaser on :00 and :30
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "Which job to run"
+        type: choice
+        options: [reminders, run-chaser]
+        default: reminders
+
+jobs:
+  call:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Pick endpoints
+        id: pick
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "paths=${{ inputs.job }}" >> "$GITHUB_OUTPUT"
+          else
+            m=$(date -u +%M)
+            if [ $((10#$m % 30)) -lt 15 ]; then
+              echo "paths=reminders run-chaser" >> "$GITHUB_OUTPUT"
+            else
+              echo "paths=reminders" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - name: Call backend
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -e
+          for p in ${{ steps.pick.outputs.paths }}; do
+            echo "POST /api/cron/$p"
+            curl -fsS --retry 3 --retry-delay 20 --retry-all-errors --max-time 90 \
+              -X POST -H "X-Cron-Secret: $CRON_SECRET" \
+              "${BACKEND_URL%/}/api/cron/$p"
+            echo
+          done
