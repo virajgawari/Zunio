@@ -3,12 +3,12 @@
 # Deploy the user-facing Next.js frontend (web/) separately on Vercel.
 services:
   - type: web
-    name: zeroleak-backend
+    name: zeroleak-backend-us
     runtime: docker
     rootDir: backend
     dockerfilePath: ./Dockerfile
     plan: free
-    region: singapore
+    region: oregon  # Gemini API rejects Render Singapore ("User location is not supported")
     healthCheckPath: /health
     envVars:
       - key: APP_ENV
