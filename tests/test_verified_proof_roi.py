@@ -290,10 +290,10 @@ def main() -> int:
             # 1. Dashboard ROI Strip + Verified Price Proof
             page.goto(f"{WEB_URL}/dashboard", wait_until="networkidle")
             page.wait_for_selector('[data-testid="roi-strip"]', timeout=10000)
-            after_hours = page.locator('[data-testid="roi-after-hours-value"]').inner_text()
+            after_hours = page.locator('[data-testid="roi-after-hours-count"]').inner_text()
             guardrails = page.locator('[data-testid="roi-guardrails-count"]').inner_text()
             verified_cnt = page.locator('[data-testid="roi-verified-replies"]').inner_text()
-            assert "5,000" in after_hours, f"Unexpected after-hours value: {after_hours}"
+            assert after_hours.strip() == "2", f"Unexpected after-hours count: {after_hours}"
             assert guardrails.strip() == "2", f"Unexpected guardrails count: {guardrails}"
             assert verified_cnt.strip() == "5", f"Unexpected verified replies count: {verified_cnt}"
 

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { QrReceptionKit } from "@/components/QrReceptionKit";
+import { SUPPORT_CONTACT_TEXT } from "@/lib/site";
 import {
   api,
   ApiError,
@@ -1279,58 +1280,91 @@ export default function OnboardingPage() {
               </p>
             </div>
 
-            <details className="rounded-lg border border-[#E5E7EB] bg-[#F9FAFB] p-4">
-              <summary className="cursor-pointer text-xs font-semibold text-[#374151]">
-                Advanced: Connect WhatsApp Business API (Optional)
-              </summary>
-              <form onSubmit={handleConnectWhatsApp} className="mt-3 space-y-3">
-                <p className="text-xs text-[#6B7280]">
-                  Only needed if you already have Meta WhatsApp Cloud API credentials. Most local
-                  businesses start with the Booking Link &amp; Counter QR Code.
-                </p>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <input
-                    value={waWabaId}
-                    onChange={(e) => setWaWabaId(e.target.value)}
-                    placeholder="WABA ID"
-                    className={`${inputClass} font-mono`}
-                  />
-                  <input
-                    required
-                    value={waPhoneId}
-                    onChange={(e) => setWaPhoneId(e.target.value)}
-                    placeholder="Phone Number ID"
-                    className={`${inputClass} font-mono`}
-                  />
-                  <input
-                    value={waDisplayPhone}
-                    onChange={(e) => setWaDisplayPhone(e.target.value)}
-                    placeholder="Display Phone (+91...)"
-                    className={`${inputClass} font-mono`}
-                  />
-                  <input
-                    value={waAuthCode}
-                    onChange={(e) => setWaAuthCode(e.target.value)}
-                    placeholder="Embedded Signup v4 Code"
-                    className={`${inputClass} font-mono`}
-                  />
+            <div
+              data-testid="connect-whatsapp-card"
+              className="rounded-lg border border-[#E5E7EB] bg-white p-4"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-[#111827]">Connect WhatsApp</p>
+                  <p className="mt-1 text-xs text-[#6B7280]">
+                    {activeTenant.whatsapp_connected
+                      ? "Your WhatsApp number is connected. Customers who message it get instant replies and can book."
+                      : "Let customers message your WhatsApp number and get instant replies and bookings. Optional: your booking link and QR code already work without it."}
+                  </p>
                 </div>
-                <input
-                  type="password"
-                  value={waToken}
-                  onChange={(e) => setWaToken(e.target.value)}
-                  placeholder="Or Permanent Access Token"
-                  className={`${inputClass} font-mono`}
-                />
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="rounded-md border border-[#E5E7EB] bg-white px-3.5 py-1.5 text-xs font-medium text-[#374151] hover:bg-[#F9FAFB]"
-                >
-                  Save WhatsApp Credentials
-                </button>
-              </form>
-            </details>
+                {activeTenant.whatsapp_connected ? (
+                  <span className="inline-block rounded-full bg-[#ECFDF5] px-2.5 py-0.5 text-[11px] font-medium text-[#065F46] ring-1 ring-inset ring-[#A7F3D0]">
+                    Connected
+                  </span>
+                ) : (
+                  <span className="inline-block rounded-full bg-[#F3F4F6] px-2.5 py-0.5 text-[11px] font-medium text-[#374151]">
+                    Not connected
+                  </span>
+                )}
+              </div>
+
+              {!activeTenant.whatsapp_connected && (
+                <p className="mt-3 rounded-md bg-[#F9FAFB] px-3 py-2 text-xs text-[#374151]">
+                  We&apos;ll help you connect your number. Email us at{" "}
+                  <span className="font-medium">{SUPPORT_CONTACT_TEXT}</span> and we&apos;ll set it
+                  up with you.
+                </p>
+              )}
+
+              <details className="mt-3 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-3">
+                <summary className="cursor-pointer text-xs font-medium text-[#6B7280]">
+                  Advanced: enter WhatsApp Cloud API details yourself
+                </summary>
+                <form onSubmit={handleConnectWhatsApp} className="mt-3 space-y-3">
+                  <p className="text-xs text-[#6B7280]">
+                    For businesses that already have Meta WhatsApp Cloud API details. Skip this if
+                    you&apos;re not sure what these are.
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <input
+                      value={waWabaId}
+                      onChange={(e) => setWaWabaId(e.target.value)}
+                      placeholder="WABA ID"
+                      className={`${inputClass} font-mono`}
+                    />
+                    <input
+                      required
+                      value={waPhoneId}
+                      onChange={(e) => setWaPhoneId(e.target.value)}
+                      placeholder="Phone Number ID"
+                      className={`${inputClass} font-mono`}
+                    />
+                    <input
+                      value={waDisplayPhone}
+                      onChange={(e) => setWaDisplayPhone(e.target.value)}
+                      placeholder="Display Phone (+91...)"
+                      className={`${inputClass} font-mono`}
+                    />
+                    <input
+                      value={waAuthCode}
+                      onChange={(e) => setWaAuthCode(e.target.value)}
+                      placeholder="Embedded Signup v4 Code"
+                      className={`${inputClass} font-mono`}
+                    />
+                  </div>
+                  <input
+                    type="password"
+                    value={waToken}
+                    onChange={(e) => setWaToken(e.target.value)}
+                    placeholder="Or Permanent Access Token"
+                    className={`${inputClass} font-mono`}
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="rounded-md border border-[#E5E7EB] bg-white px-3.5 py-1.5 text-xs font-medium text-[#374151] hover:bg-[#F9FAFB]"
+                  >
+                    Save WhatsApp Credentials
+                  </button>
+                </form>
+              </details>
+            </div>
 
             {/* Billing Selection */}
             <div className="space-y-4">

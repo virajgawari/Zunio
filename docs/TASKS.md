@@ -196,7 +196,8 @@
   - **Scope:** Day-before and 2-hour reminders for `BOOKED` appointments via cron (email/SMS now, WhatsApp template once 3.4 is live); dashboard counts reminders sent.
   - **Verification Gate:** `pytest` reminder cadence, quiet hours, cancelled appointments skipped.
 
-- [ ] **Task 7.7 — Plain-Language Onboarding & Trust Pages**
+- [x] **Task 7.7 — Plain-Language Onboarding & Trust Pages**
+  - **Done (2026-12-06):** onboarding step 4 is one "Connect WhatsApp" card (connected/not-connected state, "we'll help you connect" note; WABA/phone ID/code/token fields in a collapsed "Advanced"); new `/pricing`, `/privacy`, `/terms` (placeholders from `web/src/lib/site.ts` / `NEXT_PUBLIC_*` env; draft notice shows until a legal name is set) + `SiteFooter` (hidden on `/embed/`); ROI strip shows plain counts (bookings while closed, price checks blocked, verified replies, reminders), no currency claims; draft Approve/Edit buttons stack full-width at 44px below `sm`. Verified: 199 pytest passed, typecheck + build clean, Playwright at 375px (pricing, privacy/terms 200, dashboard ROI strip, mocked draft buttons stacked 44px, onboarding step 4 Advanced collapsed). Not done: no Embedded Signup button (no frontend FB SDK); no after-hours *questions* count (no backend stat).
   - **Scope:** Replace WABA ID / Phone Number ID / Embedded Signup code / access-token fields with a single "Connect WhatsApp" step (manual fields behind "Advanced"); add `/privacy`, `/terms`, `/pricing`; ROI strip shows plain counts (e.g. "23 after-hours questions answered") instead of unprovable ₹ claims; mobile-friendly draft approval.
   - **Verification Gate:** typecheck/build + Playwright visual check.
 

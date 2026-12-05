@@ -97,11 +97,6 @@ function customerInitials(name: string | null | undefined, phone: string): strin
     .join("");
 }
 
-function formatCurrency(amount: number, currency = "INR"): string {
-  const symbol = currency === "USD" ? "$" : currency === "INR" ? "₹" : `${currency} `;
-  return `${symbol}${Math.round(amount).toLocaleString("en-IN")}`;
-}
-
 function DashboardContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -430,7 +425,7 @@ function DashboardContent() {
               </div>
             </dl>
 
-            {/* Revenue-Protected ROI Strip */}
+            {/* Plain-count ROI strip */}
             <dl
               data-testid="roi-strip"
               className="grid grid-cols-1 divide-y divide-[#EFEAE2] border-t border-[#EFEAE2] bg-[#FCFBF9] lg:grid-cols-4 lg:divide-x lg:divide-y-0"
@@ -438,35 +433,27 @@ function DashboardContent() {
               <div className="flex items-center justify-between gap-3 px-5 py-3.5">
                 <div>
                   <dt className="text-[11px] font-semibold text-[#1B4332]">
-                    Bookings Earned After Closing
+                    Bookings While You Were Closed
                   </dt>
                   <p className="mt-0.5 text-[11px] text-[#6B645C]">
-                    {overview.stats.after_hours_bookings_count ?? 0} while closed ·{" "}
-                    {formatCurrency(
-                      overview.stats.confirmed_bookings_value ?? 0,
-                      overview.stats.bookings_currency ?? "INR"
-                    )}{" "}
-                    total
+                    {overview.stats.confirmed_appointments ?? 0} confirmed bookings in total
                   </p>
                 </div>
                 <dd
-                  data-testid="roi-after-hours-value"
+                  data-testid="roi-after-hours-count"
                   className="font-display text-xl font-semibold tabular text-[#1B4332]"
                 >
-                  {formatCurrency(
-                    overview.stats.after_hours_bookings_value ?? 0,
-                    overview.stats.bookings_currency ?? "INR"
-                  )}
+                  {overview.stats.after_hours_bookings_count ?? 0}
                 </dd>
               </div>
 
               <div className="flex items-center justify-between gap-3 px-5 py-3.5">
                 <div>
                   <dt className="text-[11px] font-semibold text-[#C25934]">
-                    Discount &amp; Price Alerts Caught
+                    Price Checks Blocked
                   </dt>
                   <p className="mt-0.5 text-[11px] text-[#6B645C]">
-                    Blocked before any wrong quote went out
+                    Replies held back because the price didn&apos;t match your rate card
                   </p>
                 </div>
                 <dd
@@ -711,7 +698,7 @@ function DashboardContent() {
                             className={`flex flex-col ${inbound ? "items-start" : "items-end"}`}
                           >
                             <div
-                              className={`max-w-[85%] rounded-2xl px-4 py-3 text-[13px] leading-relaxed ${
+                              className={`${isDraft ? "w-full sm:w-auto sm:max-w-[85%]" : "max-w-[85%]"} rounded-2xl px-4 py-3 text-[13px] leading-relaxed ${
                                 inbound
                                   ? "rounded-tl-sm border border-[#E6DFD5] bg-white text-[#1F1C18] shadow-2xs"
                                   : isDraft
@@ -760,14 +747,14 @@ function DashboardContent() {
                                     onChange={(e) => setEditingDraftText(e.target.value)}
                                     className="w-full rounded-xl border border-[#E2D9CE] bg-white p-2.5 text-xs text-[#1F1C18] focus:border-[#1B4332] focus:outline-none"
                                   />
-                                  <div className="flex items-center gap-2">
+                                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                                     <button
                                       type="button"
                                       disabled={approvingId === msg.id || !editingDraftText.trim()}
                                       onClick={() =>
                                         void handleApproveDraft(msg, editingDraftText)
                                       }
-                                      className="rounded-full bg-[#1B4332] px-3 py-1 text-xs font-medium text-white hover:bg-[#143326] disabled:opacity-50"
+                                      className="rounded-full bg-[#1B4332] px-3 py-1 text-xs font-medium text-white hover:bg-[#143326] disabled:opacity-50 min-h-11 w-full sm:min-h-0 sm:w-auto"
                                     >
                                       {approvingId === msg.id ? "Sending..." : "Save & Send"}
                                     </button>
@@ -777,7 +764,7 @@ function DashboardContent() {
                                         setEditingDraftId(null);
                                         setEditingDraftText("");
                                       }}
-                                      className="rounded-full border border-[#E2D9CE] bg-white px-3 py-1 text-xs font-medium text-[#575049] hover:text-[#1F1C18]"
+                                      className="rounded-full border border-[#E2D9CE] bg-white px-3 py-1 text-xs font-medium text-[#575049] hover:text-[#1F1C18] min-h-11 w-full sm:min-h-0 sm:w-auto"
                                     >
                                       Cancel
                                     </button>
@@ -788,12 +775,12 @@ function DashboardContent() {
                                   <p className="whitespace-pre-line">{msg.content}</p>
 
                                   {isDraft && (
-                                    <div className="mt-3 flex items-center gap-2 border-t border-[#F3C6B4]/60 pt-2.5">
+                                    <div className="mt-3 flex flex-col gap-2 border-t border-[#F3C6B4]/60 pt-2.5 sm:flex-row sm:items-center">
                                       <button
                                         type="button"
                                         disabled={approvingId === msg.id}
                                         onClick={() => void handleApproveDraft(msg)}
-                                        className="rounded-full bg-[#1B4332] px-3.5 py-1 text-xs font-semibold text-white hover:bg-[#143326] disabled:opacity-50"
+                                        className="rounded-full bg-[#1B4332] px-3.5 py-1 text-xs font-semibold text-white hover:bg-[#143326] disabled:opacity-50 min-h-11 w-full sm:min-h-0 sm:w-auto"
                                       >
                                         {approvingId === msg.id ? "Sending..." : "Approve & Send"}
                                       </button>
@@ -803,7 +790,7 @@ function DashboardContent() {
                                           setEditingDraftId(msg.id);
                                           setEditingDraftText(msg.content);
                                         }}
-                                        className="rounded-full border border-[#E2D9CE] bg-white px-3 py-1 text-xs font-medium text-[#3D3832] hover:bg-[#FCFBF9]"
+                                        className="rounded-full border border-[#E2D9CE] bg-white px-3 py-1 text-xs font-medium text-[#3D3832] hover:bg-[#FCFBF9] min-h-11 w-full sm:min-h-0 sm:w-auto"
                                       >
                                         Edit
                                       </button>
