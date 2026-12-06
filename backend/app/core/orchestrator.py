@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -11,7 +12,7 @@ from typing import Literal
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.booking_agent import run_booking_agent
-from app.agents.critic_agent import run_critic_agent
+from app.agents.critic_agent import enforce_critic_hard_rules, run_critic_agent
 from app.agents.rag_agent import retrieve_tenant_chunks, run_rag_agent
 from app.agents.router_agent import run_router_agent
 from app.agents.schemas import (
@@ -48,6 +49,7 @@ from app.services.gcal import (
     find_local_available_slots,
     resolve_service_duration,
 )
+from app.services import answer_cache
 from app.services.llm_client import MultiProviderLLMClient
 from app.services.usage import usage_context
 
@@ -174,18 +176,25 @@ async def _process_inbound_message_impl(
     history = recent_history or []
     total_usage: dict[str, int] = {}
 
-    # 3. Agent 1: Intake & Language Router
-    router_res = await run_router_agent(
-        RouterInput(
-            tenant_id=tenant.id,
-            lead_id=lead.id,
-            current_state=lead.state.value,  # type: ignore[arg-type]
-            business_name=tenant.business_name,
-            message_text=message_text,
-            recent_history=history,
-        ),
-        llm_client=llm_client,
-    )
+    # 3. Agent 1: Intake & Language Router. Retrieval on the raw message runs concurrently
+    # (the router only calls the LLM, so the DB session is free for the retrieval query).
+    retriever = chunk_retriever or _default_chunk_retriever
+    retrieval_task = asyncio.create_task(retriever(db, tenant.id, message_text))
+    try:
+        router_res = await run_router_agent(
+            RouterInput(
+                tenant_id=tenant.id,
+                lead_id=lead.id,
+                current_state=lead.state.value,  # type: ignore[arg-type]
+                business_name=tenant.business_name,
+                message_text=message_text,
+                recent_history=history,
+            ),
+            llm_client=llm_client,
+        )
+    except BaseException:
+        retrieval_task.cancel()
+        raise
     _merge_usage(total_usage, router_res.token_usage)
     router_out = router_res.data
 
@@ -195,6 +204,7 @@ async def _process_inbound_message_impl(
 
     # Immediate escalation from Agent 1
     if router_out.requires_escalation or router_out.target_agent == "escalate":
+        retrieval_task.cancel()
         reason = router_out.escalation_reason or "Escalated by intake router."
         transition_lead(lead, LeadState.ESCALATED, escalation_reason=reason)
         handover = ESCALATION_HANDOVER_REPLIES[router_out.detected_language]
@@ -223,9 +233,14 @@ async def _process_inbound_message_impl(
         )
 
     # 4. Tenant-scoped RAG chunk retrieval
-    retriever = chunk_retriever or _default_chunk_retriever
-    query_for_chunks = router_out.extracted_service or message_text
-    retrieved_chunks = await retriever(db, tenant.id, query_for_chunks)
+    retrieved_chunks = await retrieval_task
+    extracted = (router_out.extracted_service or "").strip()
+    top_sim = max((c.similarity for c in retrieved_chunks), default=0.0)
+    if top_sim < 0.6 and extracted and extracted.lower() != message_text.strip().lower():
+        # Service-focused query can surface chunks the raw message missed: merge, best first.
+        extra = await retriever(db, tenant.id, extracted)
+        merged = {c.chunk_id: c for c in [*retrieved_chunks, *extra]}
+        retrieved_chunks = sorted(merged.values(), key=lambda c: c.similarity, reverse=True)[:6]
     grounding_chunks = [
         GroundingChunk(chunk_id=c.chunk_id, content=c.content) for c in retrieved_chunks
     ]
@@ -257,25 +272,46 @@ async def _process_inbound_message_impl(
         "3_booking" if router_out.target_agent == "3_booking" else "2_rag"
     )
 
+    # Answer cache: only self-contained FAQ/price questions (no history), keyed by the
+    # retrieved-chunk fingerprint so any knowledge edit invalidates automatically.
+    cache_key: str | None = None
+    cached_rag: RagOutput | None = None
+    if (
+        source_agent == "2_rag"
+        and router_out.intent == "faq_pricing"
+        and not history
+        and retrieved_chunks
+    ):
+        cache_key = answer_cache.make_key(
+            tenant.id, router_out.detected_language, message_text, retrieved_chunks
+        )
+        cached_rag = answer_cache.get(cache_key)
+    served_from_cache = False
+
     for attempt in range(2):
         if attempt == 1:
             retries_used = 1
 
         if source_agent == "2_rag":
-            rag_res = await run_rag_agent(
-                RagInput(
-                    tenant_id=tenant.id,
-                    lead_id=lead.id,
-                    detected_language=router_out.detected_language,
-                    query_text=message_text,
-                    retrieved_chunks=retrieved_chunks,
-                    recent_history=history,
-                ),
-                critic_feedback=critic_feedback,
-                llm_client=llm_client,
-            )
-            _merge_usage(total_usage, rag_res.token_usage)
-            rag_out = rag_res.data
+            if cached_rag is not None and attempt == 0:
+                rag_out = cached_rag
+                served_from_cache = True
+            else:
+                served_from_cache = False
+                rag_res = await run_rag_agent(
+                    RagInput(
+                        tenant_id=tenant.id,
+                        lead_id=lead.id,
+                        detected_language=router_out.detected_language,
+                        query_text=message_text,
+                        retrieved_chunks=retrieved_chunks,
+                        recent_history=history,
+                    ),
+                    critic_feedback=critic_feedback,
+                    llm_client=llm_client,
+                )
+                _merge_usage(total_usage, rag_res.token_usage)
+                rag_out = rag_res.data
             draft_reply = rag_out.draft_reply
             cited_ids = rag_out.cited_chunk_ids
             critic_slots: list[TimeSlot] = []
@@ -313,21 +349,51 @@ async def _process_inbound_message_impl(
             critic_slots = [*proposed_slots, *available_slots]
 
         # Pre-Flight Critic audit
-        critic_res = await run_critic_agent(
-            CriticInput(
-                tenant_id=tenant.id,
-                customer_message=message_text,
-                draft_reply=draft_reply,
-                source_agent=source_agent,
-                grounding_chunks=grounding_chunks,
-                available_slots=critic_slots,
-            ),
-            llm_client=llm_client,
+        critic_in = CriticInput(
+            tenant_id=tenant.id,
+            customer_message=message_text,
+            draft_reply=draft_reply,
+            source_agent=source_agent,
+            grounding_chunks=grounding_chunks,
+            available_slots=critic_slots,
         )
-        _merge_usage(total_usage, critic_res.token_usage)
-        last_critic = critic_res.data
+        canned_no_context = (
+            source_agent == "2_rag"
+            and rag_out is not None
+            and (not retrieved_chunks or not rag_out.has_sufficient_context)
+        )
+        if served_from_cache or canned_no_context:
+            # Cached answers were already LLM-approved; re-run only the deterministic
+            # price/discount guard against the current chunks.
+            last_critic = enforce_critic_hard_rules(
+                critic_in,
+                CriticOutput(
+                    approved=True,
+                    reason=(
+                        "Served from approved answer cache."
+                        if served_from_cache
+                        else "Canned handover reply; deterministic checks only."
+                    ),
+                ),
+            )
+            if not last_critic.approved and served_from_cache:
+                answer_cache.evict(cache_key)
+                cached_rag = None
+        else:
+            critic_res = await run_critic_agent(critic_in, llm_client=llm_client)
+            _merge_usage(total_usage, critic_res.token_usage)
+            last_critic = critic_res.data
 
         if last_critic.approved:
+            if (
+                source_agent == "2_rag"
+                and rag_out is not None
+                and cache_key is not None
+                and not served_from_cache
+                and rag_out.has_sufficient_context
+                and rag_out.suggested_next_state != "ESCALATED"
+            ):
+                answer_cache.put(cache_key, rag_out)
             appointment: Appointment | None = None
 
             if source_agent == "2_rag" and rag_out is not None:

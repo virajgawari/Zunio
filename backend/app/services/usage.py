@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextvars
 import logging
+import asyncio
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -58,6 +59,18 @@ def usage_context(
         _ctx.reset(token)
 
 
+_background: set[asyncio.Task] = set()
+
+
+async def _persist_event(event: UsageEvent) -> None:
+    try:
+        async with get_session_factory()() as session:
+            session.add(event)
+            await session.commit()
+    except Exception:  # noqa: BLE001 - logging must never break the request path
+        logger.warning("Failed to persist usage event", exc_info=True)
+
+
 async def record_usage(
     *,
     kind: str,
@@ -100,8 +113,8 @@ async def record_usage(
             error=(error[:500] if error else None),
             latency_ms=latency_ms,
         )
-        async with get_session_factory()() as session:
-            session.add(event)
-            await session.commit()
+        task = asyncio.create_task(_persist_event(event))
+        _background.add(task)
+        task.add_done_callback(_background.discard)
     except Exception:  # noqa: BLE001 - logging must never break the request path
         logger.warning("Failed to record usage event (%s/%s)", kind, provider, exc_info=True)

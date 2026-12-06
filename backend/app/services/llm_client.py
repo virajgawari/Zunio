@@ -68,6 +68,20 @@ def _is_configured(api_key: str) -> bool:
     return bool(key) and not key.startswith("your-")
 
 
+_HTTP: httpx.AsyncClient | None = None
+_HTTP_LOOP: asyncio.AbstractEventLoop | None = None
+
+
+def _shared_http() -> httpx.AsyncClient:
+    """One pooled client per event loop: skips a TLS handshake on every LLM call."""
+    global _HTTP, _HTTP_LOOP
+    loop = asyncio.get_running_loop()
+    if _HTTP is None or _HTTP.is_closed or _HTTP_LOOP is not loop:
+        _HTTP = httpx.AsyncClient(timeout=25.0)
+        _HTTP_LOOP = loop
+    return _HTTP
+
+
 class MultiProviderLLMClient:
     """Executes structured Pydantic-validated LLM calls with automatic provider fallback."""
 
@@ -79,7 +93,7 @@ class MultiProviderLLMClient:
         if self._gemini_client is None:
             self._gemini_client = genai.Client(
                 api_key=self.settings.gemini_api_key,
-                http_options=types.HttpOptions(timeout=15000),
+                http_options=types.HttpOptions(timeout=12000),
             )
         return self._gemini_client
 
@@ -178,8 +192,7 @@ class MultiProviderLLMClient:
         }
 
         url = f"{base_url.rstrip('/')}/chat/completions"
-        async with httpx.AsyncClient(timeout=25.0) as client:
-            resp = await client.post(url, headers=headers, json=payload)
+        resp = await _shared_http().post(url, headers=headers, json=payload)
 
         if resp.status_code >= 400:
             raise LLMProviderError(
