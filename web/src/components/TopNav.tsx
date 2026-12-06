@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
+import { api } from "@/lib/api";
 import { useSession } from "@/lib/useSession";
 
 function BrandMark() {
@@ -49,8 +50,24 @@ function TopNavBar({ pathname }: { pathname: string }) {
   const isActive = (href: string) =>
     href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
 
+  async function stopImpersonating() {
+    try {
+      await api.stopImpersonation();
+    } finally {
+      window.location.assign("/admin");
+    }
+  }
+
   return (
     <header className="sticky top-0 z-30 border-b border-[#E6DFD5] bg-[#F6F3EE]/90 backdrop-blur-md">
+      {tenant?.impersonated_by ? (
+        <div role="status" className="flex flex-wrap items-center justify-center gap-3 bg-[#B91C1C] px-4 py-1.5 text-xs font-medium text-white">
+          <span>Impersonating {tenant.business_name} as {tenant.impersonated_by}. Actions are audit-logged.</span>
+          <button type="button" onClick={() => void stopImpersonating()} className="rounded-full bg-white px-3 py-0.5 font-semibold text-[#B91C1C]">
+            Stop impersonating
+          </button>
+        </div>
+      ) : null}
       <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-5 sm:px-8">
         {/* Left: Brand */}
         <Link href="/" className="flex shrink-0 items-center gap-2.5">

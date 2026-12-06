@@ -29,6 +29,7 @@ export interface ServicesSettings {
 }
 
 export interface Tenant {
+  impersonated_by?: string | null;
   id: string;
   business_name: string;
   business_category: string;
@@ -319,6 +320,91 @@ export class ApiError extends Error {
   }
 }
 
+// ---- Founder admin console ----
+export interface AdminCostRow {
+  key: string;
+  cost_usd: number;
+  calls: number;
+  failures: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+}
+export type AdminCostGroup = "day" | "provider" | "model" | "kind" | "tenant";
+export interface AdminTenantSummary {
+  id: string;
+  business_name: string;
+  owner_email: string;
+  plan_tier: string;
+  plan_status: string;
+  is_suspended: boolean;
+  monthly_token_cap: number;
+  month_tokens: number;
+  month_cost_usd: number;
+  mrr_usd: number;
+  margin_usd: number;
+  last_activity_at: string | null;
+  created_at: string | null;
+}
+export interface AdminTenantDetail extends AdminTenantSummary {
+  owner_name: string;
+  business_category: string;
+  whatsapp_connected: boolean;
+  gcal_connected: boolean;
+  suspended_reason: string | null;
+  suspended_at: string | null;
+  trial_ends_at: string | null;
+  leads_by_state: Record<string, number>;
+  appointments_total: number;
+  knowledge_chunks: number;
+  token_cap_used_pct: number;
+}
+export interface AdminLeadRow {
+  id: string;
+  customer_phone: string;
+  customer_name: string | null;
+  state: string;
+  message_count: number;
+  last_message_at: string | null;
+}
+export interface AdminChatMessage {
+  id: string;
+  direction: string;
+  content: string;
+  agent_name: string | null;
+  created_at: string | null;
+}
+export interface AdminHealthRef {
+  id: string;
+  business_name: string;
+  used?: number;
+  cap?: number;
+  trial_ends_at?: string;
+}
+export interface AdminHealth {
+  llm_calls_24h: number;
+  llm_failures_24h: number;
+  failures_by_provider: Record<string, number>;
+  escalated_leads: number;
+  near_token_cap: AdminHealthRef[];
+  trials_ending_soon: AdminHealthRef[];
+  past_due: AdminHealthRef[];
+  whatsapp_not_connected: AdminHealthRef[];
+}
+export interface AdminAuditRow {
+  id: string;
+  admin_email: string;
+  action: string;
+  tenant_id: string | null;
+  details: Record<string, unknown>;
+  created_at: string | null;
+}
+export interface AdminPlanPatch {
+  plan_tier?: string;
+  plan_status?: PlanStatus;
+  trial_ends_at?: string | null;
+  monthly_token_cap?: number;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
@@ -563,6 +649,32 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+
+  adminCosts: (group_by: AdminCostGroup = "day") =>
+    request<AdminCostRow[]>(`/api/admin/costs?group_by=${group_by}`),
+  adminTenants: () => request<AdminTenantSummary[]>("/api/admin/tenants?limit=500"),
+  adminTenant: (id: string) => request<AdminTenantDetail>(`/api/admin/tenants/${id}`),
+  adminLeads: (id: string) => request<AdminLeadRow[]>(`/api/admin/tenants/${id}/leads`),
+  adminChat: (id: string, leadId: string) =>
+    request<AdminChatMessage[]>(`/api/admin/tenants/${id}/leads/${leadId}/messages`),
+  adminHealth: () => request<AdminHealth>("/api/admin/health"),
+  adminAudit: () => request<AdminAuditRow[]>("/api/admin/audit"),
+  adminSuspend: (id: string, reason: string) =>
+    request<{ ok: boolean }>(`/api/admin/tenants/${id}/suspend`, {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    }),
+  adminReactivate: (id: string) =>
+    request<{ ok: boolean }>(`/api/admin/tenants/${id}/reactivate`, { method: "POST" }),
+  adminPatchPlan: (id: string, patch: AdminPlanPatch) =>
+    request<{ ok: boolean }>(`/api/admin/tenants/${id}/plan`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  adminImpersonate: (id: string) =>
+    request<{ ok: boolean }>(`/api/admin/tenants/${id}/impersonate`, { method: "POST" }),
+  stopImpersonation: () =>
+    request<unknown>("/api/auth/stop-impersonation", { method: "POST" }),
 
   getAdminOverview: () => request<AdminOverviewResponse>("/api/admin/overview"),
 
