@@ -80,7 +80,15 @@ function LoginForm() {
             />
           </label>
           <label className="block">
-            <span className="text-xs font-medium text-[#374151]">Password</span>
+            <span className="flex items-center justify-between text-xs font-medium text-[#374151]">
+              Password
+              <Link
+                href="/forgot-password"
+                className="font-semibold text-[#1B4332] hover:underline"
+              >
+                Forgot password?
+              </Link>
+            </span>
             <input
               required
               type="password"

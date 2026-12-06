@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,17 +18,28 @@ from app.core.auth import (
     SESSION_COOKIE_NAME,
     AuthClaims,
     create_access_token,
+    create_password_reset_token,
     create_visitor_token,
     decode_access_token,
     ensure_unique_slug,
     hash_password,
+    peek_password_reset_tenant_id,
     require_authenticated_vendor,
     verify_password,
+    verify_password_reset_token,
 )
 from app.core.config import Settings, get_settings
 from app.core.db import get_db
 from app.core.models import AutomationMode, PlanStatus, Tenant
+from app.core.rate_limit import extract_client_ip, rate_limiter
 from app.services.gcal import DEFAULT_WORKING_HOURS
+from app.services.notify import (
+    build_password_reset_email,
+    email_configured,
+    send_owner_email,
+)
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 public_session_router = APIRouter(prefix="/api/public", tags=["public-session"])
@@ -56,6 +68,18 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str = Field(min_length=5, max_length=255)
     password: str = Field(min_length=1, max_length=128)
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=255)
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(min_length=10, max_length=2048)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+FORGOT_PASSWORD_MESSAGE = "If an account exists for that email, we've sent a reset link."
 
 
 class AuthTokenResponse(BaseModel):
@@ -189,6 +213,74 @@ async def login_vendor(
         expires_in=settings.jwt_expire_minutes * 60,
         tenant=serialize_tenant(tenant),
     )
+
+
+@router.post("/forgot-password")
+async def forgot_password(
+    payload: ForgotPasswordRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, str]:
+    """Email a single-use reset link. Always answers identically so emails can't be enumerated."""
+    email = payload.email.strip().lower()
+    ip_ok, ip_retry = rate_limiter.check(
+        f"forgot-ip:{extract_client_ip(request)}", limit=5, window_seconds=900.0
+    )
+    email_ok, email_retry = rate_limiter.check(
+        f"forgot-email:{email}", limit=3, window_seconds=3600.0
+    )
+    if not ip_ok or not email_ok:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many reset requests. Please try again later.",
+            headers={"Retry-After": str(max(ip_retry, email_retry))},
+        )
+
+    result = await db.execute(select(Tenant).where(Tenant.owner_email == email))
+    tenant = result.scalar_one_or_none()
+    if tenant is not None:
+        token = create_password_reset_token(
+            tenant_id=tenant.id, password_hash=tenant.owner_password_hash, settings=settings
+        )
+        reset_url = f"{settings.web_base_url.rstrip('/')}/reset-password?token={token}"
+        if email_configured(settings):
+            background_tasks.add_task(
+                send_owner_email,
+                build_password_reset_email(tenant=tenant, reset_url=reset_url),
+                settings=settings,
+            )
+        elif settings.app_env.strip().lower() != "production":
+            logger.warning("Email not configured; dev password reset link: %s", reset_url)
+    return {"message": FORGOT_PASSWORD_MESSAGE}
+
+
+@router.post("/reset-password")
+async def reset_password(
+    payload: ResetPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, str]:
+    """Set a new password using a valid, unused reset token."""
+    invalid = HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="This reset link is invalid or has expired.",
+    )
+    try:
+        tenant_id = peek_password_reset_tenant_id(payload.token, settings)
+    except ValueError:
+        raise invalid from None
+    tenant = await db.get(Tenant, tenant_id)
+    if tenant is None:
+        raise invalid
+    try:
+        verify_password_reset_token(payload.token, tenant.owner_password_hash, settings)
+    except ValueError:
+        raise invalid from None
+    tenant.owner_password_hash = hash_password(payload.new_password)
+    await db.commit()
+    return {"status": "password_updated"}
 
 
 @router.post("/logout")

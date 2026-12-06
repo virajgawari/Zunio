@@ -97,6 +97,24 @@ def build_escalation_email(
     )
 
 
+def build_password_reset_email(*, tenant: Tenant, reset_url: str) -> OwnerEmail:
+    lines = [
+        f"Hi {tenant.owner_name or 'there'},",
+        "",
+        "We received a request to reset the password for your account.",
+        "Open this link to choose a new password (valid for 30 minutes, works once):",
+        "",
+        reset_url,
+        "",
+        "If you didn't ask for this, you can safely ignore this email; your password won't change.",
+    ]
+    return OwnerEmail(
+        to=tenant.owner_email,
+        subject="Reset your password",
+        body="\n".join(lines),
+    )
+
+
 async def send_owner_email(
     email: OwnerEmail,
     *,

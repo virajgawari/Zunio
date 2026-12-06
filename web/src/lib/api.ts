@@ -456,6 +456,18 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  forgotPassword: (payload: { email: string }) =>
+    request<{ message: string }>("/api/auth/forgot-password", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  resetPassword: (payload: { token: string; new_password: string }) =>
+    request<{ status: string }>("/api/auth/reset-password", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
   logout: () => request<{ status: string }>("/api/auth/logout", { method: "POST" }),
 
   me: () => request<Tenant>("/api/auth/me"),

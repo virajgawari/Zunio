@@ -206,6 +206,51 @@ def create_access_token(
     return _jwt_encode(payload, cfg.secret_key)
 
 
+PASSWORD_RESET_TTL_MINUTES = 30
+
+
+def _password_fingerprint(password_hash: str | None) -> str:
+    return hashlib.sha256((password_hash or "").encode("utf-8")).hexdigest()[:16]
+
+
+def create_password_reset_token(
+    *, tenant_id: uuid.UUID, password_hash: str | None, settings: Settings | None = None
+) -> str:
+    """Stateless single-use reset token: bound to the current password hash, so it dies on change."""
+    cfg = settings or get_settings()
+    now = datetime.now(UTC)
+    payload = {
+        "sub": str(tenant_id),
+        "token_type": "pwreset",
+        "pwh": _password_fingerprint(password_hash),
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(minutes=PASSWORD_RESET_TTL_MINUTES)).timestamp()),
+    }
+    return _jwt_encode(payload, cfg.secret_key)
+
+
+def peek_password_reset_tenant_id(token: str, settings: Settings | None = None) -> uuid.UUID:
+    """Validate signature/expiry/type and return the tenant id (hash binding checked separately)."""
+    cfg = settings or get_settings()
+    raw = _jwt_decode(token, cfg.secret_key)
+    if raw.get("token_type") != "pwreset":
+        raise ValueError("Not a password reset token")
+    return uuid.UUID(str(raw.get("sub")))
+
+
+def verify_password_reset_token(
+    token: str, password_hash: str | None, settings: Settings | None = None
+) -> uuid.UUID:
+    """Return the tenant id if the token is valid and still matches the current password hash."""
+    cfg = settings or get_settings()
+    raw = _jwt_decode(token, cfg.secret_key)
+    if raw.get("token_type") != "pwreset":
+        raise ValueError("Not a password reset token")
+    if not hmac.compare_digest(str(raw.get("pwh", "")), _password_fingerprint(password_hash)):
+        raise ValueError("Reset link already used")
+    return uuid.UUID(str(raw.get("sub")))
+
+
 def decode_access_token(token: str, settings: Settings | None = None) -> AuthClaims:
     """Decode and validate a vendor/admin JWT."""
     cfg = settings or get_settings()
