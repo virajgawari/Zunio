@@ -119,6 +119,10 @@ def _apply_safe_transition(
     transition_lead(lead, target, escalation_reason=escalation_reason)
 
 
+# Enough open slots to cover ~3 full working days so late-day times (e.g. 5 PM) are visible.
+BOOKING_SLOT_WINDOW = 60
+
+
 async def _default_chunk_retriever(
     db: AsyncSession, tenant_id: uuid.UUID, query_text: str
 ) -> list[RetrievedChunk]:
@@ -236,11 +240,11 @@ async def _process_inbound_message_impl(
         )
         try:
             available_slots = await cal_svc.find_available_slots(
-                tenant, db=db, slot_duration_minutes=duration
+                tenant, db=db, slot_duration_minutes=duration, max_slots=BOOKING_SLOT_WINDOW
             )
         except CalendarNotConnectedError:
             available_slots = await find_local_available_slots(
-                db, tenant, slot_duration_minutes=duration
+                db, tenant, slot_duration_minutes=duration, max_slots=BOOKING_SLOT_WINDOW
             )
 
     # 6. Execute Agent 2 or Agent 3 + Agent 5 Critic with at most 1 corrective retry

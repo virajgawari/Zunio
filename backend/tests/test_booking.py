@@ -298,3 +298,24 @@ async def test_downgraded_starter_tenant_treated_as_not_connected() -> None:
     service = GoogleCalendarService()
     with pytest.raises(CalendarNotConnectedError):
         await service.find_available_slots(tenant)
+
+
+def test_slot_window_reaches_late_afternoon() -> None:
+    """Regression: a 6-slot cap hid 5 PM slots; the booking window must expose them."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from app.core.orchestrator import BOOKING_SLOT_WINDOW
+    from app.services.gcal import compute_available_slots
+
+    tz = ZoneInfo("Asia/Kolkata")
+    slots = compute_available_slots(
+        busy_intervals=[],
+        working_hours={"mon": ["10:00", "19:00"], "tue": ["10:00", "19:00"]},
+        timezone="Asia/Kolkata",
+        start_from=datetime(2026, 12, 7, 9, 0, tzinfo=tz),
+        days_ahead=1,
+        slot_duration_minutes=30,
+        max_slots=BOOKING_SLOT_WINDOW,
+    )
+    assert any("T17:00" in s.start_iso for s in slots)
