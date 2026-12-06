@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import math
+import time
 from typing import Literal
 
 from google import genai
 from google.genai import types
 
 from app.core.config import get_settings
+from app.services.usage import record_usage
 
 EmbeddingTaskType = Literal["RETRIEVAL_DOCUMENT", "RETRIEVAL_QUERY"]
 
@@ -87,7 +89,34 @@ class EmbeddingService:
         texts: list[str],
         task_type: EmbeddingTaskType = "RETRIEVAL_DOCUMENT",
     ) -> list[list[float]]:
-        return await asyncio.to_thread(self._embed_sync, texts, task_type)
+        started = time.monotonic()
+        # The embed API doesn't return token counts; ~4 chars per token is close enough
+        # for cost tracking.
+        approx_tokens = sum(len(t) for t in texts) // 4
+        try:
+            vectors = await asyncio.to_thread(self._embed_sync, texts, task_type)
+        except Exception as exc:
+            await record_usage(
+                kind="embedding",
+                provider="gemini",
+                model=self.model,
+                prompt_tokens=approx_tokens,
+                units=len(texts),
+                success=False,
+                error=str(exc),
+                latency_ms=int((time.monotonic() - started) * 1000),
+            )
+            raise
+        if texts:
+            await record_usage(
+                kind="embedding",
+                provider="gemini",
+                model=self.model,
+                prompt_tokens=approx_tokens,
+                units=len(texts),
+                latency_ms=int((time.monotonic() - started) * 1000),
+            )
+        return vectors
 
     async def embed_query(self, query: str) -> list[float]:
         vectors = await self.embed_texts([query], task_type="RETRIEVAL_QUERY")

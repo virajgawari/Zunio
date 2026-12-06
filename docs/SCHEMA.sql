@@ -260,3 +260,50 @@ ALTER TABLE appointments ADD COLUMN IF NOT EXISTS reminder_day_before_sent_at TI
 ALTER TABLE appointments ADD COLUMN IF NOT EXISTS reminder_2h_sent_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_appointments_reminder_scan
     ON appointments (status, start_time);
+
+-- -----------------------------------------------------------------------------
+-- 7. Admin console: usage log, audit log, suspension (Founder Admin Console)
+-- -----------------------------------------------------------------------------
+
+-- One row per paid / external call (LLM, embedding, ingestion, WhatsApp send, email).
+CREATE TABLE IF NOT EXISTS usage_events (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id           UUID REFERENCES tenants(id) ON DELETE SET NULL,
+    lead_id             UUID REFERENCES leads(id) ON DELETE SET NULL,
+    agent_name          TEXT,
+    kind                TEXT NOT NULL
+                        CHECK (kind IN ('llm', 'embedding', 'ingestion', 'whatsapp_send', 'email')),
+    provider            TEXT NOT NULL,
+    model               TEXT,
+    prompt_tokens       INTEGER NOT NULL DEFAULT 0,
+    completion_tokens   INTEGER NOT NULL DEFAULT 0,
+    units               INTEGER NOT NULL DEFAULT 1,
+    cost_usd            NUMERIC(12, 6) NOT NULL DEFAULT 0,
+    success             BOOLEAN NOT NULL DEFAULT TRUE,
+    error               TEXT,
+    latency_ms          INTEGER,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_usage_events_tenant_created
+    ON usage_events (tenant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_usage_events_kind_created
+    ON usage_events (kind, created_at DESC);
+
+-- Every admin action and every admin view of customer chats.
+CREATE TABLE IF NOT EXISTS admin_audit_log (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    admin_email         TEXT NOT NULL,
+    action              TEXT NOT NULL,
+    tenant_id           UUID REFERENCES tenants(id) ON DELETE SET NULL,
+    details             JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_admin_audit_created
+    ON admin_audit_log (created_at DESC);
+
+-- Suspension: stored inbound messages still arrive, but the AI does not reply.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS is_suspended BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS suspended_reason TEXT;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMPTZ;

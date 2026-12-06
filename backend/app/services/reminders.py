@@ -31,6 +31,7 @@ from app.core.models import Appointment, AppointmentStatus, Lead, PlanStatus, Te
 from app.core.phone import effective_contact_phone
 from app.core.security import decrypt_token
 from app.services.notify import OwnerEmail, send_owner_email
+from app.services.usage import usage_context
 from app.services.whatsapp_v4 import WhatsAppAPIError, WhatsAppCloudClient
 
 logger = logging.getLogger(__name__)
@@ -195,12 +196,13 @@ async def run_reminder_batch(
         phone = _customer_phone(item)
         if _whatsapp_ready(item.tenant) and wa_client is not None and phone:
             try:
-                await wa_client.send_text_message(
-                    phone_number_id=item.tenant.whatsapp_phone_id or "",
-                    access_token=decrypt_token(item.tenant.whatsapp_access_token or "", settings),
-                    to_phone=phone,
-                    body=build_customer_message(item),
-                )
+                with usage_context(tenant_id=item.tenant.id, agent_name="reminder"):
+                    await wa_client.send_text_message(
+                        phone_number_id=item.tenant.whatsapp_phone_id or "",
+                        access_token=decrypt_token(item.tenant.whatsapp_access_token or "", settings),
+                        to_phone=phone,
+                        body=build_customer_message(item),
+                    )
             except (WhatsAppAPIError, httpx.HTTPError) as exc:
                 # Fall back to the owner email so the reminder is not lost.
                 logger.warning(
@@ -215,11 +217,12 @@ async def run_reminder_batch(
 
     for items in email_batches.values():
         tenant = items[0].tenant
-        ok = await send_owner_email(
-            build_owner_reminder_email(tenant, items),
-            settings=settings,
-            http_client=http_client,
-        )
+        with usage_context(tenant_id=tenant.id, agent_name="reminder"):
+            ok = await send_owner_email(
+                build_owner_reminder_email(tenant, items),
+                settings=settings,
+                http_client=http_client,
+            )
         if ok:
             for item in items:
                 _mark_sent(item, now)

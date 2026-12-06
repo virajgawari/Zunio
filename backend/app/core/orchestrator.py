@@ -49,6 +49,7 @@ from app.services.gcal import (
     resolve_service_duration,
 )
 from app.services.llm_client import MultiProviderLLMClient
+from app.services.usage import usage_context
 
 ChunkRetrieverFn = Callable[[AsyncSession, uuid.UUID, str], Awaitable[list[RetrievedChunk]]]
 EscalationHookFn = Callable[[Tenant, Lead, str], Awaitable[None]]
@@ -124,7 +125,22 @@ async def _default_chunk_retriever(
     return await retrieve_tenant_chunks(db, tenant_id=tenant_id, query_text=query_text, top_k=5)
 
 
-async def process_inbound_message(
+async def process_inbound_message(db: AsyncSession, **kwargs):
+    """Attribute usage to tenant/lead and honour founder suspension, then run the turn."""
+    tenant: Tenant = kwargs["tenant"]
+    lead: Lead = kwargs["lead"]
+    if getattr(tenant, "is_suspended", False):
+        return OrchestratorResult(
+            status="skipped_paused",
+            reply_text=None,
+            lead_state=lead.state,
+            critic_verdict="skipped",
+        )
+    with usage_context(tenant_id=tenant.id, lead_id=lead.id):
+        return await _process_inbound_message_impl(db, **kwargs)
+
+
+async def _process_inbound_message_impl(
     db: AsyncSession,
     *,
     tenant: Tenant,

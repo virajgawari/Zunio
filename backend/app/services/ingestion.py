@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from html.parser import HTMLParser
@@ -18,6 +19,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.models import KnowledgeChunk
 from app.services.embeddings import embed_texts, validate_embedding_dim
+from app.services.usage import usage_context
+from app.services.usage import record_usage
 
 SourceType = Literal["url", "pdf", "image", "manual", "owner_command"]
 EmbedFn = Callable[[list[str]], Awaitable[list[list[float]]]]
@@ -153,7 +156,8 @@ async def extract_text_from_url(url: str, timeout: float = 15.0) -> str:
         return html_to_text(response.text)
 
 
-def _extract_media_sync(data: bytes, mime_type: str) -> str:
+def _extract_media_sync(data: bytes, mime_type: str) -> tuple[str, dict[str, int], str]:
+    """Returns (text, token_usage, model)."""
     settings = get_settings()
     if not settings.gemini_api_key or settings.gemini_api_key.startswith("your-"):
         raise RuntimeError("GEMINI_API_KEY is required for PDF/image extraction.")
@@ -167,12 +171,38 @@ def _extract_media_sync(data: bytes, mime_type: str) -> str:
         ],
         config=types.GenerateContentConfig(temperature=0.0),
     )
-    return (response.text or "").strip()
+    meta = getattr(response, "usage_metadata", None)
+    usage = {
+        "prompt_tokens": int(getattr(meta, "prompt_token_count", 0) or 0),
+        "completion_tokens": int(getattr(meta, "candidates_token_count", 0) or 0),
+    }
+    return (response.text or "").strip(), usage, settings.gemini_reasoning_model
 
 
 async def extract_text_from_media(data: bytes, mime_type: str) -> str:
     """Use Gemini multimodal to extract verbatim text from a PDF or rate-card image."""
-    return await asyncio.to_thread(_extract_media_sync, data, mime_type)
+    started = time.monotonic()
+    try:
+        text, usage, model = await asyncio.to_thread(_extract_media_sync, data, mime_type)
+    except Exception as exc:
+        await record_usage(
+            kind="ingestion",
+            provider="gemini",
+            model=get_settings().gemini_reasoning_model,
+            success=False,
+            error=str(exc),
+            latency_ms=int((time.monotonic() - started) * 1000),
+        )
+        raise
+    await record_usage(
+        kind="ingestion",
+        provider="gemini",
+        model=model,
+        prompt_tokens=usage["prompt_tokens"],
+        completion_tokens=usage["completion_tokens"],
+        latency_ms=int((time.monotonic() - started) * 1000),
+    )
+    return text
 
 
 async def ingest_text(
@@ -288,7 +318,8 @@ async def ingest_media(
     embed_fn: EmbedFn | None = None,
 ) -> list[KnowledgeChunk]:
     source_type: SourceType = "pdf" if mime_type == "application/pdf" else "image"
-    text = await extract_text_from_media(data, mime_type)
+    with usage_context(tenant_id=tenant_id, agent_name="ingestion"):
+        text = await extract_text_from_media(data, mime_type)
     return await ingest_text(
         db,
         tenant_id=tenant_id,

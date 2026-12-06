@@ -7,6 +7,7 @@ delivery is fail-soft so a mail outage never breaks a customer chat turn.
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -16,6 +17,7 @@ import httpx
 from app.core.config import Settings
 from app.core.models import Appointment, Lead, Tenant
 from app.core.phone import effective_contact_phone
+from app.services.usage import record_usage
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +113,7 @@ async def send_owner_email(
         "text": email.body,
     }
     headers = {"Authorization": f"Bearer {settings.resend_api_key}"}
+    started = time.monotonic()
     try:
         if http_client is not None:
             resp = await http_client.post(RESEND_API_URL, json=payload, headers=headers)
@@ -119,12 +122,28 @@ async def send_owner_email(
                 resp = await client.post(RESEND_API_URL, json=payload, headers=headers)
     except httpx.HTTPError as exc:
         logger.warning("Owner email delivery failed (non-fatal): %s", exc)
+        await record_usage(
+            kind="email",
+            provider="resend",
+            success=False,
+            error=str(exc),
+            latency_ms=int((time.monotonic() - started) * 1000),
+        )
         return False
+    latency_ms = int((time.monotonic() - started) * 1000)
     if resp.status_code >= 400:
         logger.warning(
             "Owner email rejected by Resend (non-fatal): HTTP %s %s",
             resp.status_code,
             resp.text[:300],
         )
+        await record_usage(
+            kind="email",
+            provider="resend",
+            success=False,
+            error=f"HTTP {resp.status_code}: {resp.text[:200]}",
+            latency_ms=latency_ms,
+        )
         return False
+    await record_usage(kind="email", provider="resend", latency_ms=latency_ms)
     return True

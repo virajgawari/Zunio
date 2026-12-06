@@ -29,6 +29,7 @@ from app.core.security import decrypt_token
 from app.core.state_machine import BillingInactiveError
 from app.services.escalation import EscalationDeliveryError, send_owner_escalation_alert
 from app.services.notify import build_booking_email, email_configured, send_owner_email
+from app.services.usage import usage_context
 from app.services.whatsapp_v4 import (
     WhatsAppCloudClient,
     parse_webhook_messages,
@@ -239,12 +240,13 @@ async def receive_whatsapp_webhook(
             and tenant.whatsapp_phone_id
             and tenant.whatsapp_access_token
         ):
-            sent_wamid = await wa_client.send_text_message(
-                phone_number_id=tenant.whatsapp_phone_id,
-                access_token=decrypt_token(tenant.whatsapp_access_token, settings),
-                to_phone=lead.customer_phone,
-                body=result.reply_text,
-            )
+            with usage_context(tenant_id=tenant.id, lead_id=lead.id):
+                sent_wamid = await wa_client.send_text_message(
+                    phone_number_id=tenant.whatsapp_phone_id,
+                    access_token=decrypt_token(tenant.whatsapp_access_token, settings),
+                    to_phone=lead.customer_phone,
+                    body=result.reply_text,
+                )
             if result.outbound_message is not None and sent_wamid:
                 result.outbound_message.whatsapp_msg_id = sent_wamid
             delivered = True

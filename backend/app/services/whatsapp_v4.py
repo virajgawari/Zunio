@@ -5,12 +5,14 @@ from __future__ import annotations
 import hashlib
 import hmac
 import re
+import time
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
 
 from app.core.config import Settings, get_settings
+from app.services.usage import record_usage
 
 GRAPH_API_BASE = "https://graph.facebook.com"
 
@@ -163,14 +165,30 @@ class WhatsAppCloudClient:
             "type": "text",
             "text": {"preview_url": False, "body": body},
         }
-        res = await self._request(
-            "POST",
-            url,
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "Content-Type": "application/json",
-            },
-            json_body=payload,
+        started = time.monotonic()
+        try:
+            res = await self._request(
+                "POST",
+                url,
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Content-Type": "application/json",
+                },
+                json_body=payload,
+            )
+        except Exception as exc:
+            await record_usage(
+                kind="whatsapp_send",
+                provider="meta_whatsapp",
+                success=False,
+                error=str(exc),
+                latency_ms=int((time.monotonic() - started) * 1000),
+            )
+            raise
+        await record_usage(
+            kind="whatsapp_send",
+            provider="meta_whatsapp",
+            latency_ms=int((time.monotonic() - started) * 1000),
         )
         messages = res.get("messages") or []
         return str(messages[0]["id"]) if messages and "id" in messages[0] else None

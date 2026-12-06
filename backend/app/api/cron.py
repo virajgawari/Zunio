@@ -30,6 +30,7 @@ from app.core.models import (
 from app.core.security import decrypt_token
 from app.services.llm_client import MultiProviderLLMClient, get_llm_client
 from app.services.reminders import run_reminder_batch
+from app.services.usage import usage_context
 from app.services.whatsapp_v4 import WhatsAppCloudClient
 
 router = APIRouter(prefix="/api/cron", tags=["cron"])
@@ -128,12 +129,13 @@ async def run_chaser_batch(
             and tenant.whatsapp_phone_id
             and tenant.whatsapp_access_token
         ):
-            sent_wamid = await wa_client.send_text_message(
-                phone_number_id=tenant.whatsapp_phone_id,
-                access_token=decrypt_token(tenant.whatsapp_access_token),
-                to_phone=lead.customer_phone,
-                body=followup_text,
-            )
+            with usage_context(tenant_id=tenant.id, lead_id=lead.id, agent_name="4_chaser"):
+                sent_wamid = await wa_client.send_text_message(
+                    phone_number_id=tenant.whatsapp_phone_id,
+                    access_token=decrypt_token(tenant.whatsapp_access_token),
+                    to_phone=lead.customer_phone,
+                    body=followup_text,
+                )
 
         db.add(
             Message(

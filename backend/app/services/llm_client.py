@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Generic, Literal, TypeVar
 
@@ -21,6 +22,7 @@ from google.genai import types
 from pydantic import BaseModel
 
 from app.core.config import Settings, get_settings
+from app.services.usage import record_usage
 
 logger = logging.getLogger(__name__)
 
@@ -301,8 +303,9 @@ class MultiProviderLLMClient:
         """Try each provider in LLM_FALLBACK_ORDER until one succeeds with valid JSON."""
         errors: list[str] = []
         for provider in self.settings.fallback_providers:
+            started = time.monotonic()
             try:
-                return await self._invoke_provider(
+                result = await self._invoke_provider(
                     provider=provider,
                     tier=tier,
                     system_prompt=system_prompt,
@@ -313,6 +316,28 @@ class MultiProviderLLMClient:
             except Exception as exc:
                 logger.warning("LLM provider '%s' failed, falling back: %s", provider, exc)
                 errors.append(f"{provider}: {exc}")
+                try:
+                    planned_model = self._model_for(provider, tier)
+                except ValueError:
+                    planned_model = None
+                await record_usage(
+                    kind="llm",
+                    provider=provider,
+                    model=planned_model,
+                    success=False,
+                    error=str(exc),
+                    latency_ms=int((time.monotonic() - started) * 1000),
+                )
+                continue
+            await record_usage(
+                kind="llm",
+                provider=result.provider,
+                model=result.model,
+                prompt_tokens=result.token_usage.get("prompt_tokens", 0),
+                completion_tokens=result.token_usage.get("completion_tokens", 0),
+                latency_ms=int((time.monotonic() - started) * 1000),
+            )
+            return result
 
         raise AllProvidersFailedError(errors)
 
