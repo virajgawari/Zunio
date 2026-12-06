@@ -333,8 +333,21 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     let detail = `Request failed (${res.status})`;
     try {
-      const body = (await res.json()) as { detail?: string };
-      if (body.detail) detail = body.detail;
+      const body = (await res.json()) as {
+        detail?: string | { msg?: string; loc?: (string | number)[] }[];
+      };
+      if (typeof body.detail === "string") {
+        detail = body.detail;
+      } else if (Array.isArray(body.detail) && body.detail.length > 0) {
+        // FastAPI validation errors: [{loc: ["body","password"], msg: "..."}]
+        detail = body.detail
+          .map((d) => {
+            const field = d.loc?.filter((p) => p !== "body").join(".");
+            const msg = (d.msg ?? "Invalid value").replace(/^Value error, /, "");
+            return field ? `${field}: ${msg}` : msg;
+          })
+          .join("; ");
+      }
     } catch {
       // ignore non-json error body
     }

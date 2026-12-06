@@ -68,9 +68,33 @@ export default function PricingPage() {
           </div>
         ))}
       </div>
+      <div
+        data-testid="pricing-meta-fees"
+        className="rounded-xl border border-[#E6DFD5] bg-[#FBF8F3] p-5 text-sm"
+      >
+        <p className="font-semibold text-[#1F1C18]">About WhatsApp (Meta) fees</p>
+        <ul className="mt-2 list-disc space-y-1 pl-5">
+          <li>
+            You connect your <strong>own</strong> WhatsApp Business account, so Meta bills
+            you directly. We never mark it up or pass it through.
+          </li>
+          <li>
+            Replies to customers who message you first (within 24 hours) are free on
+            WhatsApp, so day-to-day booking chats cost nothing extra.
+          </li>
+          <li>
+            Messages you send first, such as appointment reminders, use WhatsApp templates and
+            may be charged by Meta per message. For these, Meta asks you to add a payment
+            method to your WhatsApp Business account.
+          </li>
+        </ul>
+        <p className="mt-2 text-xs text-[#7A7268]">
+          Meta&apos;s rates vary by country and change over time; see Meta&apos;s current WhatsApp
+          Business pricing.
+        </p>
+      </div>
       <p className="text-xs text-[#7A7268]">
-        Prices exclude GST, which is added where applicable. WhatsApp messaging fees charged by
-        Meta, if any, are separate and passed on at cost. Cancel any time.
+        Prices exclude GST, which is added where applicable. Cancel any time.
       </p>
       <Link
         href="/onboarding"

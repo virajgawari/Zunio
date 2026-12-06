@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { QrReceptionKit } from "@/components/QrReceptionKit";
-import { SUPPORT_CONTACT_TEXT } from "@/lib/site";
 import {
   api,
   ApiError,
@@ -12,6 +11,34 @@ import {
   type ServiceIntakeRule,
   type Tenant,
 } from "@/lib/api";
+
+const WA_APP_ID = process.env.NEXT_PUBLIC_WHATSAPP_APP_ID ?? "";
+const WA_CONFIG_ID = process.env.NEXT_PUBLIC_WHATSAPP_CONFIG_ID ?? "";
+const WA_GRAPH_VERSION = process.env.NEXT_PUBLIC_WHATSAPP_API_VERSION ?? "v22.0";
+const WA_SIGNUP_CONFIGURED = Boolean(WA_APP_ID && WA_CONFIG_ID);
+
+type FbLoginResponse = { authResponse?: { code?: string } | null };
+type FbSdk = {
+  init: (opts: Record<string, unknown>) => void;
+  login: (cb: (res: FbLoginResponse) => void, opts: Record<string, unknown>) => void;
+};
+
+function loadFacebookSdk(): Promise<FbSdk> {
+  const w = window as unknown as { FB?: FbSdk; fbAsyncInit?: () => void };
+  const init = (fb: FbSdk) => {
+    fb.init({ appId: WA_APP_ID, autoLogAppEvents: true, xfbml: false, version: WA_GRAPH_VERSION });
+    return fb;
+  };
+  return new Promise((resolve, reject) => {
+    if (w.FB) return resolve(init(w.FB));
+    w.fbAsyncInit = () => (w.FB ? resolve(init(w.FB)) : reject(new Error("Facebook SDK missing")));
+    const script = document.createElement("script");
+    script.src = "https://connect.facebook.net/en_US/sdk.js";
+    script.async = true;
+    script.onerror = () => reject(new Error("Could not load Facebook. Check your connection or ad blocker."));
+    document.body.appendChild(script);
+  });
+}
 
 const INTAKE_RULE_PRESETS: ReadonlyArray<{ label: string; rule: ServiceIntakeRule }> = [
   {
@@ -104,7 +131,7 @@ export default function OnboardingPage() {
   const [waWabaId, setWaWabaId] = useState("");
   const [waPhoneId, setWaPhoneId] = useState("");
   const [waDisplayPhone, setWaDisplayPhone] = useState("");
-  const [waAuthCode, setWaAuthCode] = useState("");
+  const [waSignupBusy, setWaSignupBusy] = useState(false);
   const [waToken, setWaToken] = useState("");
   const [billingRegion, setBillingRegion] = useState<"razorpay" | "dodo">("razorpay");
   const [planTier, setPlanTier] = useState<"starter" | "pro">("starter");
@@ -449,31 +476,108 @@ export default function OnboardingPage() {
     }
   };
 
+  const markWhatsAppConnected = (
+    t: Tenant,
+    ids: { waba_id?: string; phone_number_id?: string; display_phone?: string }
+  ) =>
+    setActiveTenant({
+      ...t,
+      waba_id: ids.waba_id || t.waba_id,
+      whatsapp_phone_id: ids.phone_number_id || t.whatsapp_phone_id,
+      whatsapp_display_phone: ids.display_phone || t.whatsapp_display_phone,
+      whatsapp_connected: true,
+    });
+
+  const handleEmbeddedSignup = async () => {
+    if (!activeTenant) return;
+    setWaSignupBusy(true);
+    setError(null);
+    setNotice(null);
+    const state: { session: { waba_id?: string; phone_number_id?: string } | null; cancelled: boolean } = {
+      session: null,
+      cancelled: false,
+    };
+    const onMessage = (event: MessageEvent) => {
+      if (!/^https:\/\/(www|web)\.facebook\.com$/.test(event.origin)) return;
+      try {
+        const data = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
+        if (data?.type !== "WA_EMBEDDED_SIGNUP") return;
+        if (data.event === "CANCEL") state.cancelled = true;
+        else if (data.data?.phone_number_id || data.data?.waba_id) state.session = data.data;
+      } catch {
+        /* not a JSON message */
+      }
+    };
+    window.addEventListener("message", onMessage);
+    try {
+      const fb = await loadFacebookSdk();
+      const code = await new Promise<string | null>((resolve) => {
+        fb.login((res) => resolve(res.authResponse?.code ?? null), {
+          config_id: WA_CONFIG_ID,
+          response_type: "code",
+          override_default_response_type: true,
+          extras: { setup: {}, featureType: "", sessionInfoVersion: "3" },
+        });
+      });
+      if (!code) {
+        setNotice(state.cancelled ? "WhatsApp setup was cancelled. You can try again any time." : "WhatsApp setup was not completed.");
+        return;
+      }
+      for (let i = 0; i < 20 && !state.session?.phone_number_id; i++) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      const ids = state.session ?? {};
+      if (!ids.phone_number_id) {
+        setError("Meta did not return your WhatsApp number. Please try again.");
+        return;
+      }
+      const res = await api.connectWhatsApp(activeTenant.id, {
+        code,
+        waba_id: ids.waba_id,
+        phone_number_id: ids.phone_number_id,
+      });
+      markWhatsAppConnected(activeTenant, ids);
+      setNotice(
+        res.subscribed_webhook
+          ? "WhatsApp connected and webhook subscribed."
+          : "WhatsApp connected."
+      );
+    } catch (err) {
+      setError(
+        err instanceof ApiError || err instanceof Error ? err.message : "WhatsApp connection failed."
+      );
+    } finally {
+      window.removeEventListener("message", onMessage);
+      setWaSignupBusy(false);
+    }
+  };
+
   const handleConnectWhatsApp = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeTenant) return;
+    if (!waToken.trim()) {
+      setError("Enter your Permanent Access Token to save WhatsApp credentials.");
+      return;
+    }
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       const res = await api.connectWhatsApp(activeTenant.id, {
-        code: waAuthCode.trim() || undefined,
         waba_id: waWabaId.trim() || undefined,
         phone_number_id: waPhoneId.trim() || undefined,
         display_phone: waDisplayPhone.trim() || undefined,
-        access_token: waToken.trim() || undefined,
+        access_token: waToken.trim(),
       });
-      setActiveTenant({
-        ...activeTenant,
-        waba_id: waWabaId || activeTenant.waba_id,
-        whatsapp_phone_id: waPhoneId || activeTenant.whatsapp_phone_id,
-        whatsapp_display_phone: waDisplayPhone || activeTenant.whatsapp_display_phone,
-        whatsapp_connected: true,
+      markWhatsAppConnected(activeTenant, {
+        waba_id: waWabaId.trim(),
+        phone_number_id: waPhoneId.trim(),
+        display_phone: waDisplayPhone.trim(),
       });
       setNotice(
         res.subscribed_webhook
-          ? "WhatsApp Cloud API v4 connected & webhook subscribed."
-          : "WhatsApp Cloud API v4 credentials encrypted and saved."
+          ? "WhatsApp connected & webhook subscribed."
+          : "WhatsApp credentials encrypted and saved."
       );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "WhatsApp connection failed.");
@@ -1305,11 +1409,31 @@ export default function OnboardingPage() {
               </div>
 
               {!activeTenant.whatsapp_connected && (
-                <p className="mt-3 rounded-md bg-[#F9FAFB] px-3 py-2 text-xs text-[#374151]">
-                  We&apos;ll help you connect your number. Email us at{" "}
-                  <span className="font-medium">{SUPPORT_CONTACT_TEXT}</span> and we&apos;ll set it
-                  up with you.
-                </p>
+                <div className="mt-3 space-y-3">
+                  <div className="rounded-md bg-[#F9FAFB] px-3 py-2.5 text-xs text-[#374151]">
+                    <p className="font-medium text-[#111827]">Before you connect, have these ready:</p>
+                    <ul className="mt-1.5 list-disc space-y-1 pl-4">
+                      <li>A Facebook login that is an admin of your Meta Business account (you can create one in the pop-up).</li>
+                      <li>A phone number that can receive an SMS or call. It must not be active on the WhatsApp app (or be ready to remove it from there).</li>
+                      <li>Your business name, website and country for the WhatsApp business profile.</li>
+                      <li>Later, for higher limits: Meta business verification and a payment method (Meta bills you directly for template messages; replies within 24 hours are free).</li>
+                    </ul>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="whatsapp-embedded-signup"
+                    onClick={handleEmbeddedSignup}
+                    disabled={!WA_SIGNUP_CONFIGURED || waSignupBusy || busy}
+                    className="rounded-md bg-[#1B4332] px-4 py-2 text-sm font-medium text-white hover:bg-[#143225] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {waSignupBusy ? "Waiting for Meta…" : "Connect WhatsApp with Meta"}
+                  </button>
+                  {!WA_SIGNUP_CONFIGURED && (
+                    <p className="text-xs text-[#9A6700]">
+                      One-click connect isn&apos;t enabled on this site yet. Use the advanced option below if you already have your Meta credentials.
+                    </p>
+                  )}
+                </div>
               )}
 
               <details className="mt-3 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-3">
@@ -1318,43 +1442,53 @@ export default function OnboardingPage() {
                 </summary>
                 <form onSubmit={handleConnectWhatsApp} className="mt-3 space-y-3">
                   <p className="text-xs text-[#6B7280]">
-                    For businesses that already have Meta WhatsApp Cloud API details. Skip this if
-                    you&apos;re not sure what these are.
+                    Only if you already have a Meta app. Find these in Meta for Developers → your app → WhatsApp → API Setup. Fields marked * are required.
                   </p>
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <input
-                      value={waWabaId}
-                      onChange={(e) => setWaWabaId(e.target.value)}
-                      placeholder="WABA ID"
-                      className={`${inputClass} font-mono`}
-                    />
-                    <input
-                      required
-                      value={waPhoneId}
-                      onChange={(e) => setWaPhoneId(e.target.value)}
-                      placeholder="Phone Number ID"
-                      className={`${inputClass} font-mono`}
-                    />
-                    <input
-                      value={waDisplayPhone}
-                      onChange={(e) => setWaDisplayPhone(e.target.value)}
-                      placeholder="Display Phone (+91...)"
-                      className={`${inputClass} font-mono`}
-                    />
-                    <input
-                      value={waAuthCode}
-                      onChange={(e) => setWaAuthCode(e.target.value)}
-                      placeholder="Embedded Signup v4 Code"
-                      className={`${inputClass} font-mono`}
-                    />
+                    <label className="block text-xs font-medium text-[#374151]">
+                      WhatsApp Business Account ID
+                      <input
+                        value={waWabaId}
+                        onChange={(e) => setWaWabaId(e.target.value)}
+                        placeholder="e.g. 1037652672077291"
+                        className={`${inputClass} font-mono`}
+                      />
+                      <span className="mt-1 block font-normal text-[#6B7280]">Used to subscribe to message events.</span>
+                    </label>
+                    <label className="block text-xs font-medium text-[#374151]">
+                      Phone Number ID *
+                      <input
+                        required
+                        value={waPhoneId}
+                        onChange={(e) => setWaPhoneId(e.target.value)}
+                        placeholder="e.g. 1534782526375675"
+                        className={`${inputClass} font-mono`}
+                      />
+                      <span className="mt-1 block font-normal text-[#6B7280]">The ID of the number, not the phone number itself.</span>
+                    </label>
+                    <label className="block text-xs font-medium text-[#374151]">
+                      Display phone number
+                      <input
+                        value={waDisplayPhone}
+                        onChange={(e) => setWaDisplayPhone(e.target.value)}
+                        placeholder="+91 98765 43210"
+                        className={`${inputClass} font-mono`}
+                      />
+                      <span className="mt-1 block font-normal text-[#6B7280]">Shown to you in the dashboard.</span>
+                    </label>
+                    <label className="block text-xs font-medium text-[#374151]">
+                      Permanent Access Token *
+                      <input
+                        required
+                        type="password"
+                        value={waToken}
+                        onChange={(e) => setWaToken(e.target.value)}
+                        placeholder="Paste your system-user token"
+                        className={`${inputClass} font-mono`}
+                      />
+                      <span className="mt-1 block font-normal text-[#6B7280]">Stored encrypted. Never shown again.</span>
+                    </label>
                   </div>
-                  <input
-                    type="password"
-                    value={waToken}
-                    onChange={(e) => setWaToken(e.target.value)}
-                    placeholder="Or Permanent Access Token"
-                    className={`${inputClass} font-mono`}
-                  />
                   <button
                     type="submit"
                     disabled={busy}
