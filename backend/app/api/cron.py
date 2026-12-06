@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.chaser_agent import (
@@ -28,8 +28,9 @@ from app.core.models import (
     Tenant,
 )
 from app.core.security import decrypt_token
-from app.services.billing import followup_limit_for
+from app.services.billing import followup_limit_for, followups_used_this_month
 from app.services.llm_client import MultiProviderLLMClient, get_llm_client
+from app.services.owner_reports import run_owner_reports_batch
 from app.services.reminders import run_reminder_batch
 from app.services.usage import usage_context
 from app.services.whatsapp_v4 import WhatsAppCloudClient
@@ -81,9 +82,6 @@ async def run_chaser_batch(
     skipped_count = 0
     cold_count = 0
     limited_count = 0
-    month_start = now.astimezone(timezone.utc).replace(
-        day=1, hour=0, minute=0, second=0, microsecond=0
-    )
     used_this_month: dict[uuid.UUID, int] = {}
 
     for lead, tenant in rows:
@@ -96,13 +94,8 @@ async def run_chaser_batch(
         limit = followup_limit_for(tenant)
         if limit is not None:
             if tenant.id not in used_this_month:
-                count_stmt = select(func.count()).select_from(Message).where(
-                    Message.tenant_id == tenant.id,
-                    Message.agent_name == "4_chaser",
-                    Message.created_at >= month_start,
-                )
-                used_this_month[tenant.id] = int(
-                    (await db.execute(count_stmt)).scalar_one() or 0
+                used_this_month[tenant.id] = await followups_used_this_month(
+                    db, tenant.id, now
                 )
             if used_this_month[tenant.id] >= limit:
                 limited_count += 1
@@ -196,6 +189,16 @@ async def trigger_reminders_cron(
 ) -> dict[str, Any]:
     """Send due day-before / 2h appointment reminders (Task 7.6). Run every 15 min."""
     return await run_reminder_batch(db, settings=settings, wa_client=wa_client)
+
+
+@router.post("/owner-reports", dependencies=[Depends(_verify_cron_secret)])
+async def trigger_owner_reports_cron(
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    wa_client: WhatsAppCloudClient = Depends(get_cron_whatsapp_client),
+) -> dict[str, Any]:
+    """Pro-plan daily digest (9 PM local) and weekly ROI report (Mon 9 AM local). Run every 15 min."""
+    return await run_owner_reports_batch(db, settings=settings, wa_client=wa_client)
 
 
 @router.post("/run-chaser", dependencies=[Depends(_verify_cron_secret)])

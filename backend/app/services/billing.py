@@ -10,10 +10,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.models import PlanStatus, Tenant
+from app.core.models import Message, PlanStatus, Tenant
 from app.core.state_machine import is_billing_active
 
 BillingProvider = Literal["razorpay", "dodo"]
@@ -66,7 +66,7 @@ PLAN_CATALOG: dict[str, list[dict[str, Any]]] = {
 }
 
 # Features that need the Pro tier. Single source of truth (web mirrors it in lib/plans.ts).
-PRO_FEATURES: frozenset[str] = frozenset({"gcal_sync"})
+PRO_FEATURES: frozenset[str] = frozenset({"gcal_sync", "owner_reports"})
 
 # Starter gets a taste of automatic follow-ups; Pro is unlimited. Mirrored in web/src/lib/plans.ts.
 STARTER_FOLLOWUP_LIMIT = 50
@@ -86,6 +86,20 @@ def followup_limit_for(tenant: Tenant) -> int | None:
     if (tenant.plan_tier or "starter").lower() == "pro":
         return None
     return STARTER_FOLLOWUP_LIMIT
+
+
+async def followups_used_this_month(
+    db: AsyncSession, tenant_id: uuid.UUID, now: datetime | None = None
+) -> int:
+    """Automatic chaser follow-ups sent by this tenant since the 1st of the current UTC month."""
+    current = (now or datetime.now(UTC)).astimezone(UTC)
+    month_start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    count_stmt = select(func.count()).select_from(Message).where(
+        Message.tenant_id == tenant_id,
+        Message.agent_name == "4_chaser",
+        Message.created_at >= month_start,
+    )
+    return int((await db.execute(count_stmt)).scalar_one() or 0)
 
 
 RAZORPAY_EVENT_STATUS_MAP: dict[str, PlanStatus] = {

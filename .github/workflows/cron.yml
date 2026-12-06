@@ -13,7 +13,7 @@ on:
       job:
         description: "Which job to run"
         type: choice
-        options: [reminders, run-chaser]
+        options: [reminders, run-chaser, owner-reports]
         default: reminders
 
 jobs:
@@ -29,9 +29,9 @@ jobs:
           else
             m=$(date -u +%M)
             if [ $((10#$m % 30)) -lt 15 ]; then
-              echo "paths=reminders run-chaser" >> "$GITHUB_OUTPUT"
+              echo "paths=reminders owner-reports run-chaser" >> "$GITHUB_OUTPUT"
             else
-              echo "paths=reminders" >> "$GITHUB_OUTPUT"
+              echo "paths=reminders owner-reports" >> "$GITHUB_OUTPUT"
             fi
           fi
       - name: Call backend

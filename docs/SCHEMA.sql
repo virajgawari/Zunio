@@ -307,3 +307,7 @@ CREATE INDEX IF NOT EXISTS idx_admin_audit_created
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS is_suspended BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS suspended_reason TEXT;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMPTZ;
+
+-- Owner reports: dedupe markers for the daily digest (9 PM local) and weekly ROI report (Mon 9 AM local).
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS last_digest_on DATE;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS last_roi_report_on DATE;

@@ -120,6 +120,18 @@ class _ProofRoiDB:
                 ]
             )
 
+        if "count(*)" in sql.lower() and "FROM messages" in sql:
+            tid = next((v for k, v in params.items() if "tenant_id" in k), None)
+            return _FakeResult(
+                [
+                    sum(
+                        1
+                        for m in self.messages
+                        if m.tenant_id == tid and getattr(m, "agent_name", None) == "4_chaser"
+                    )
+                ]
+            )
+
         if "FROM messages" in sql:
             tid = next((v for k, v in params.items() if "tenant_id" in k), None)
             lid = next((v for k, v in params.items() if "lead_id" in k), None)

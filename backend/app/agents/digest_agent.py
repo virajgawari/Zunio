@@ -44,6 +44,20 @@ class DailyDigestMetrics:
 
 
 @dataclass(slots=True)
+class WeeklyRoiMetrics:
+    business_name: str
+    period_label: str
+    leads_handled: int
+    bookings_won: int
+    bookings_value: float
+    after_hours_bookings: int
+    after_hours_value: float
+    price_guardrails: int
+    reminders_sent: int
+    currency: str = "INR"
+
+
+@dataclass(slots=True)
 class OwnerCommandExecutionResult:
     command_type: str
     executed: bool
@@ -63,6 +77,20 @@ def format_daily_digest(metrics: DailyDigestMetrics) -> str:
         f"📅 Appointments booked: {metrics.appointments_booked}",
         f"🚨 Escalations needing you: {metrics.escalations}",
         f"💰 Est. revenue captured: {revenue_str}",
+    ]
+    return "\n".join(lines)
+
+
+def format_weekly_roi_report(metrics: WeeklyRoiMetrics) -> str:
+    """Deterministic weekly ROI summary built from SQL aggregates (no LLM, no invented numbers)."""
+    symbol = "₹" if metrics.currency.upper() == "INR" else f"{metrics.currency.upper()} "
+    lines = [
+        f"📈 Weekly ROI Report — {metrics.business_name} ({metrics.period_label})",
+        f"💬 Leads handled: {metrics.leads_handled}",
+        f"📅 Bookings won by the AI: {metrics.bookings_won} ({symbol}{metrics.bookings_value:,.0f})",
+        f"🌙 After-hours bookings: {metrics.after_hours_bookings} ({symbol}{metrics.after_hours_value:,.0f})",
+        f"🛡️ Price/discount guardrails triggered: {metrics.price_guardrails}",
+        f"⏰ Reminders sent: {metrics.reminders_sent}",
     ]
     return "\n".join(lines)
 

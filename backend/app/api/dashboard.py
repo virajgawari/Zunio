@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, time
-from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -16,8 +14,6 @@ from app.api.onboarding import TenantResponse, serialize_tenant
 from app.core.auth import AuthClaims, require_tenant_owner
 from app.core.db import get_db
 from app.core.models import (
-    Appointment,
-    AppointmentStatus,
     AutomationMode,
     KnowledgeChunk,
     Lead,
@@ -27,22 +23,10 @@ from app.core.models import (
     Tenant,
 )
 from app.core.state_machine import transition_lead
-from app.services.gcal import DEFAULT_WORKING_HOURS, WEEKDAY_KEYS
+from app.services.billing import followup_limit_for, followups_used_this_month
+from app.services.roi import compute_roi_stats
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
-
-_GUARDRAIL_KEYWORDS = (
-    "discount",
-    "price",
-    "pricing",
-    "unverified",
-    "hallucinat",
-    "rate card",
-    "offer",
-    "negotiate",
-    "off",
-)
-
 
 # ---------------------------------------------------------------------------
 # Schemas
@@ -74,6 +58,8 @@ class DashboardStats(BaseModel):
     price_guardrails_triggered: int = 0
     verified_replies_count: int = 0
     reminders_sent: int = 0
+    followups_used: int = 0
+    followup_limit: int | None = None
 
 
 class DashboardOverviewResponse(BaseModel):
@@ -136,46 +122,6 @@ async def _get_tenant_or_404(db: AsyncSession, tenant_id: uuid.UUID) -> Tenant:
     return tenant
 
 
-def _parse_hhmm(value: str) -> time | None:
-    try:
-        parts = value.strip().split(":")
-        return time(hour=int(parts[0]), minute=int(parts[1]))
-    except (ValueError, IndexError):
-        return None
-
-
-def _is_after_hours(
-    dt: datetime | None,
-    working_hours: dict[str, Any] | None,
-    tz_name: str | None,
-) -> bool:
-    if dt is None:
-        return False
-    try:
-        tz = ZoneInfo(tz_name or "Asia/Kolkata")
-    except ZoneInfoNotFoundError:
-        tz = UTC
-    aware_dt = dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
-    local_dt = aware_dt.astimezone(tz)
-    hours_map = working_hours if working_hours else DEFAULT_WORKING_HOURS
-    day_window = hours_map.get(WEEKDAY_KEYS[local_dt.weekday()])
-    if not day_window or len(day_window) != 2:
-        return True
-    open_t = _parse_hhmm(str(day_window[0]))
-    close_t = _parse_hhmm(str(day_window[1]))
-    if open_t is None or close_t is None:
-        return False
-    local_t = local_dt.time()
-    return local_t < open_t or local_t >= close_t
-
-
-def _is_price_or_discount_guardrail(reason: str | None) -> bool:
-    if not reason:
-        return False
-    lowered = reason.lower()
-    return any(kw in lowered for kw in _GUARDRAIL_KEYWORDS)
-
-
 async def _resolve_dashboard_citations(
     db: AsyncSession,
     *,
@@ -232,62 +178,10 @@ async def get_dashboard_overview(
     )
     knowledge_chunks_count = int(chunk_count_res.scalar_one() or 0)
 
-    appt_rows_res = await db.execute(
-        select(Appointment).where(
-            Appointment.tenant_id == tenant_id,
-            Appointment.status == AppointmentStatus.CONFIRMED,
-        )
-    )
-    all_confirmed = list(appt_rows_res.scalars().all())
-    # Each sent reminder counts once (day-before and 2h are separate) (Task 7.6).
-    reminders_sent = sum(
-        (getattr(a, "reminder_day_before_sent_at", None) is not None)
-        + (getattr(a, "reminder_2h_sent_at", None) is not None)
-        for a in all_confirmed
-    )
-    # ROI counts only bot-made bookings: walk-ins and blocked time are excluded (Task 7.3).
-    confirmed_appts = [
-        a
-        for a in all_confirmed
-        if (getattr(a, "kind", None) or "booking") == "booking"
-        and (getattr(a, "source", None) or "ai") == "ai"
-    ]
-    confirmed_appointments = len(confirmed_appts)
-
-    confirmed_bookings_value = 0.0
-    after_hours_bookings_count = 0
-    after_hours_bookings_value = 0.0
-    bookings_currency = "INR"
-    for appt in confirmed_appts:
-        if appt.currency:
-            bookings_currency = appt.currency
-        price = float(appt.quoted_price) if appt.quoted_price is not None else 0.0
-        confirmed_bookings_value += price
-        if _is_after_hours(appt.created_at, tenant.working_hours, tenant.timezone):
-            after_hours_bookings_count += 1
-            after_hours_bookings_value += price
-
-    critic_rejected_lead_ids = {
-        m.lead_id
-        for m in all_messages
-        if m.critic_verdict == "rejected"
-    }
-    critic_rejected_count = sum(1 for m in all_messages if m.critic_verdict == "rejected")
-    discount_escalated_leads = sum(
-        1
-        for lead in leads
-        if lead.state == LeadState.ESCALATED
-        and lead.id not in critic_rejected_lead_ids
-        and _is_price_or_discount_guardrail(lead.escalation_reason)
-    )
-    price_guardrails_triggered = critic_rejected_count + discount_escalated_leads
-
-    verified_replies_count = sum(
-        1
-        for m in all_messages
-        if m.direction != MessageDirection.INBOUND
-        and m.critic_verdict == "approved"
-        and bool(m.cited_chunk_ids)
+    roi = await compute_roi_stats(db, tenant, leads=leads, messages=all_messages)
+    followup_limit = followup_limit_for(tenant)
+    followups_used = (
+        await followups_used_this_month(db, tenant_id) if followup_limit is not None else 0
     )
 
     stats = DashboardStats(
@@ -302,14 +196,16 @@ async def get_dashboard_overview(
         cold_leads=sum(1 for lead in leads if lead.state == LeadState.COLD),
         total_messages=total_messages,
         knowledge_chunks_count=knowledge_chunks_count,
-        confirmed_appointments=confirmed_appointments,
-        confirmed_bookings_value=round(confirmed_bookings_value, 2),
-        after_hours_bookings_count=after_hours_bookings_count,
-        after_hours_bookings_value=round(after_hours_bookings_value, 2),
-        bookings_currency=bookings_currency,
-        price_guardrails_triggered=price_guardrails_triggered,
-        verified_replies_count=verified_replies_count,
-        reminders_sent=reminders_sent,
+        confirmed_appointments=roi.confirmed_appointments,
+        confirmed_bookings_value=roi.confirmed_bookings_value,
+        after_hours_bookings_count=roi.after_hours_bookings_count,
+        after_hours_bookings_value=roi.after_hours_bookings_value,
+        bookings_currency=roi.bookings_currency,
+        price_guardrails_triggered=roi.price_guardrails_triggered,
+        verified_replies_count=roi.verified_replies_count,
+        reminders_sent=roi.reminders_sent,
+        followups_used=followups_used,
+        followup_limit=followup_limit,
     )
     return DashboardOverviewResponse(tenant=serialize_tenant(tenant), stats=stats)
 

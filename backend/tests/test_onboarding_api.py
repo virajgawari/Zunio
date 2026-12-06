@@ -119,6 +119,19 @@ class _InMemoryOnboardingDB:
                 return _FakeResult([t for t in self.tenants if t.id == tid])
             return _FakeResult(list(self.tenants))
 
+        if "count(*)" in sql.lower() and "FROM messages" in sql:
+            # Starter follow-up usage counter (billing.followups_used_this_month).
+            tid = next((v for k, v in params.items() if "tenant_id" in k), None)
+            return _FakeResult(
+                [
+                    sum(
+                        1
+                        for m in self.messages
+                        if m.tenant_id == tid and getattr(m, "agent_name", None) == "4_chaser"
+                    )
+                ]
+            )
+
         if "count(messages.id)" in sql.lower():
             tid = next((v for k, v in params.items() if "tenant_id" in k), None)
             if "GROUP BY" in sql.upper():
