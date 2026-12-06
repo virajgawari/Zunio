@@ -24,6 +24,7 @@ export const PLANS: PlanInfo[] = [
       "Booking confirmations and appointment reminders",
       "Owner dashboard: approve or edit replies, walk-ins, reschedule",
       "Alert on WhatsApp when a customer needs you",
+      "Try follow-ups free: up to 50 a month (unlimited on Pro)",
     ],
   },
   {
@@ -34,10 +35,11 @@ export const PLANS: PlanInfo[] = [
     popular: true,
     points: [
       "Everything in Starter",
-      "Unlimited WhatsApp conversations and leads",
+      "Unlimited WhatsApp conversations and leads (fair use: about 5 lakh AI tokens a month)",
       "Google Calendar sync",
-      "Automatic follow-ups for customers who go quiet",
+      "Unlimited automatic follow-ups for customers who go quiet",
       "Daily owner digest on WhatsApp (rolling out)",
+      "Bookings-won and after-hours revenue report (ROI) every week (rolling out)",
       "Priority support",
     ],
   },

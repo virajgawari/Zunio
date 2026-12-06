@@ -28,7 +28,7 @@ PLAN_CATALOG: dict[str, list[dict[str, Any]]] = {
             "monthly_amount": 999,
             "trial_amount": 1,
             "trial_days": 7,
-            "summary": "₹1 UPI AutoPay 7-day trial, then ₹999/mo. Up to 1,000 WhatsApp conversations/mo.",
+            "summary": "₹1 UPI AutoPay 7-day trial, then ₹999/mo. Up to 1,000 WhatsApp conversations/mo, 50 follow-ups/mo.",
         },
         {
             "provider": "razorpay",
@@ -38,7 +38,7 @@ PLAN_CATALOG: dict[str, list[dict[str, Any]]] = {
             "monthly_amount": 2499,
             "trial_amount": 1,
             "trial_days": 7,
-            "summary": "₹1 UPI AutoPay 7-day trial, then ₹2,499/mo. Unlimited leads + priority chaser & digest.",
+            "summary": "₹1 UPI AutoPay 7-day trial, then ₹2,499/mo. Unlimited leads and follow-ups (fair use), calendar sync, daily digest & ROI report.",
         },
     ],
     "dodo": [
@@ -68,6 +68,9 @@ PLAN_CATALOG: dict[str, list[dict[str, Any]]] = {
 # Features that need the Pro tier. Single source of truth (web mirrors it in lib/plans.ts).
 PRO_FEATURES: frozenset[str] = frozenset({"gcal_sync"})
 
+# Starter gets a taste of automatic follow-ups; Pro is unlimited. Mirrored in web/src/lib/plans.ts.
+STARTER_FOLLOWUP_LIMIT = 50
+
 GCAL_PRO_MESSAGE = "Google Calendar sync is a Pro feature. Upgrade to Pro to connect."
 
 
@@ -76,6 +79,13 @@ def tenant_has_feature(tenant: Tenant, feature: str) -> bool:
     if feature in PRO_FEATURES:
         return (tenant.plan_tier or "starter").lower() == "pro"
     return True
+
+
+def followup_limit_for(tenant: Tenant) -> int | None:
+    """Monthly automatic follow-up allowance; None means unlimited (Pro)."""
+    if (tenant.plan_tier or "starter").lower() == "pro":
+        return None
+    return STARTER_FOLLOWUP_LIMIT
 
 
 RAZORPAY_EVENT_STATUS_MAP: dict[str, PlanStatus] = {

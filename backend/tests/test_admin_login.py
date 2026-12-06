@@ -61,7 +61,7 @@ def test_wrong_password_and_wrong_email_rejected() -> None:
 
 
 def test_unconfigured_returns_503() -> None:
-    client, _ = _client()
+    client, _ = _client(founder_admin_email="", founder_admin_password_hash="")
     r = client.post("/api/auth/admin-login", json={"email": EMAIL, "password": PASSWORD})
     assert r.status_code == 503
 

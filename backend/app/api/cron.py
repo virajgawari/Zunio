@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.chaser_agent import (
@@ -28,6 +28,7 @@ from app.core.models import (
     Tenant,
 )
 from app.core.security import decrypt_token
+from app.services.billing import followup_limit_for
 from app.services.llm_client import MultiProviderLLMClient, get_llm_client
 from app.services.reminders import run_reminder_batch
 from app.services.usage import usage_context
@@ -79,12 +80,34 @@ async def run_chaser_batch(
     sent_count = 0
     skipped_count = 0
     cold_count = 0
+    limited_count = 0
+    month_start = now.astimezone(timezone.utc).replace(
+        day=1, hour=0, minute=0, second=0, microsecond=0
+    )
+    used_this_month: dict[uuid.UUID, int] = {}
 
     for lead, tenant in rows:
         next_step = evaluate_chaser_eligibility(tenant, lead, now_utc=now)
         if next_step is None:
             skipped_count += 1
             continue
+
+        # Starter plans get a monthly follow-up allowance; the lead stays queued until it resets.
+        limit = followup_limit_for(tenant)
+        if limit is not None:
+            if tenant.id not in used_this_month:
+                count_stmt = select(func.count()).select_from(Message).where(
+                    Message.tenant_id == tenant.id,
+                    Message.agent_name == "4_chaser",
+                    Message.created_at >= month_start,
+                )
+                used_this_month[tenant.id] = int(
+                    (await db.execute(count_stmt)).scalar_one() or 0
+                )
+            if used_this_month[tenant.id] >= limit:
+                limited_count += 1
+                skipped_count += 1
+                continue
 
         last_msg_stmt = (
             select(Message.content)
@@ -151,6 +174,8 @@ async def run_chaser_batch(
             )
         )
         sent_count += 1
+        if tenant.id in used_this_month:
+            used_this_month[tenant.id] += 1
 
     await db.commit()
     return {
@@ -159,6 +184,7 @@ async def run_chaser_batch(
         "sent": sent_count,
         "skipped": skipped_count,
         "marked_cold": cold_count,
+        "limit_reached": limited_count,
     }
 
 
