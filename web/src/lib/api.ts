@@ -82,6 +82,8 @@ export interface DashboardStats {
   price_guardrails_triggered?: number;
   verified_replies_count?: number;
   reminders_sent?: number;
+  followups_used?: number;
+  followup_limit?: number | null;
 }
 
 export interface AuthTokenResponse {

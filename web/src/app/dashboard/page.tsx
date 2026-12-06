@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { loginHref } from "@/lib/useSession";
 import { Suspense, useCallback, useEffect, useState } from "react";
+import { UpgradeBanner } from "@/components/UpgradeBanner";
 import { QrReceptionKit } from "@/components/QrReceptionKit";
 import { AppointmentsPanel } from "@/components/AppointmentsPanel";
 import {
@@ -424,6 +425,12 @@ function DashboardContent() {
                 </dd>
               </div>
             </dl>
+
+            <UpgradeBanner
+              used={overview.stats.followups_used ?? 0}
+              limit={overview.stats.followup_limit}
+              tenantId={selectedTenantId}
+            />
 
             {/* Plain-count ROI strip */}
             <dl
