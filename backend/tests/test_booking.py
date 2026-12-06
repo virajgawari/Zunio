@@ -46,8 +46,9 @@ class _FakeAsyncSession:
         self.flushed = True
 
 
-def _make_tenant(*, connected: bool = True) -> Tenant:
+def _make_tenant(*, connected: bool = True, plan_tier: str = "pro") -> Tenant:
     return Tenant(
+        plan_tier=plan_tier,
         id=uuid.uuid4(),
         business_name="Glow Dental Clinic",
         owner_name="Dr. Mehta",
@@ -289,3 +290,11 @@ def test_enforce_booking_hard_rules_blocks_invented_slot() -> None:
     assert enforced.next_state == "SLOT_PROPOSED"
     assert enforced.selected_slot is None
     assert enforced.newly_proposed_slots == [real_slot]
+
+
+@pytest.mark.asyncio
+async def test_downgraded_starter_tenant_treated_as_not_connected() -> None:
+    tenant = _make_tenant(connected=True, plan_tier="starter")
+    service = GoogleCalendarService()
+    with pytest.raises(CalendarNotConnectedError):
+        await service.find_available_slots(tenant)

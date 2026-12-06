@@ -2,39 +2,9 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { TrustPage } from "@/components/TrustPage";
 import { SITE } from "@/lib/site";
+import { PLANS } from "@/lib/plans";
 
 export const metadata: Metadata = { title: `Pricing · ${SITE.productName}` };
-
-// Mirrors backend/app/services/billing.py: keep both in step.
-const PLANS = [
-  {
-    tier: "Starter",
-    inr: "₹999",
-    usd: "$39",
-    points: [
-      "Answers price and FAQ questions from your own rate card",
-      "English, Hindi, Marathi and Hinglish",
-      "Booking link, website chat and counter QR standee",
-      "Up to 1,000 WhatsApp conversations a month",
-      "Booking confirmations and appointment reminders",
-      "Owner dashboard: approve or edit replies, walk-ins, reschedule",
-      "Alert on WhatsApp when a customer needs you",
-    ],
-  },
-  {
-    tier: "Pro",
-    inr: "₹2,499",
-    usd: "$89",
-    points: [
-      "Everything in Starter",
-      "Unlimited leads",
-      "Automatic follow-ups for customers who go quiet",
-      "Daily owner digest on WhatsApp (rolling out)",
-      "Google Calendar sync (rolling out)",
-      "Priority support",
-    ],
-  },
-];
 
 export default function PricingPage() {
   return (
@@ -51,18 +21,26 @@ export default function PricingPage() {
         {PLANS.map((p) => (
           <div
             key={p.tier}
-            data-testid={`pricing-${p.tier.toLowerCase()}`}
-            className="rounded-xl border border-[#E6DFD5] bg-white p-5"
+            data-testid={`pricing-${p.tier}`}
+            className={`relative rounded-xl border bg-white p-5 ${p.popular ? "border-[#1B4332] ring-1 ring-[#1B4332]" : "border-[#E6DFD5]"}`}
           >
-            <p className="text-xs font-semibold uppercase tracking-wide text-[#7A7268]">{p.tier}</p>
+            {p.popular && (
+              <span className="absolute right-4 top-4 rounded-full bg-[#1B4332] px-2.5 py-0.5 text-[11px] font-semibold text-white">
+                Most popular
+              </span>
+            )}
+            <p className="text-xs font-semibold uppercase tracking-wide text-[#7A7268]">{p.name}</p>
             <p className="font-display mt-2 text-3xl font-semibold text-[#1F1C18]">
               {p.inr}
               <span className="text-sm font-normal text-[#7A7268]">/month</span>
             </p>
             <p className="text-xs text-[#7A7268]">or {p.usd}/month outside India</p>
-            <ul className="mt-4 list-disc space-y-1 pl-5">
+            <ul className="mt-4 space-y-2">
               {p.points.map((pt) => (
-                <li key={pt}>{pt}</li>
+                <li key={pt} className="flex gap-2">
+                  <span aria-hidden className="mt-0.5 text-[#1B4332]">✓</span>
+                  <span>{pt}</span>
+                </li>
               ))}
             </ul>
           </div>

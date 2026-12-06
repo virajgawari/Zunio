@@ -26,6 +26,7 @@ from app.core.config import Settings, get_settings
 from app.core.db import get_db
 from app.core.models import AutomationMode, KnowledgeChunk, PlanStatus, Tenant
 from app.core.security import encrypt_token
+from app.services.billing import GCAL_PRO_MESSAGE, tenant_has_feature
 from app.services.gcal import DEFAULT_WORKING_HOURS, GOOGLE_TOKEN_URL, tenant_capacity
 from app.services.ingestion import (
     EmbedFn,
@@ -704,7 +705,11 @@ async def start_gcal_oauth(
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> GCalStartResponse:
-    await _get_tenant_or_404(db, tenant_id)
+    gcal_tenant = await _get_tenant_or_404(db, tenant_id)
+    if not tenant_has_feature(gcal_tenant, "gcal_sync"):
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=GCAL_PRO_MESSAGE
+        )
     state = str(tenant_id)
     params = {
         "client_id": settings.google_client_id or "CONFIGURE_GOOGLE_CLIENT_ID",
@@ -747,6 +752,10 @@ async def gcal_oauth_callback(
         ) from exc
 
     tenant = await _get_tenant_or_404(db, tenant_id)
+    if not tenant_has_feature(tenant, "gcal_sync"):
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=GCAL_PRO_MESSAGE
+        )
     token_data = await exchange_fn(code, settings)
     access_token = str(token_data.get("access_token") or "").strip()
     refresh_token = str(token_data.get("refresh_token") or "").strip()

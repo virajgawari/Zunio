@@ -65,6 +65,19 @@ PLAN_CATALOG: dict[str, list[dict[str, Any]]] = {
     ],
 }
 
+# Features that need the Pro tier. Single source of truth (web mirrors it in lib/plans.ts).
+PRO_FEATURES: frozenset[str] = frozenset({"gcal_sync"})
+
+GCAL_PRO_MESSAGE = "Google Calendar sync is a Pro feature. Upgrade to Pro to connect."
+
+
+def tenant_has_feature(tenant: Tenant, feature: str) -> bool:
+    """True when the tenant's plan tier includes ``feature``."""
+    if feature in PRO_FEATURES:
+        return (tenant.plan_tier or "starter").lower() == "pro"
+    return True
+
+
 RAZORPAY_EVENT_STATUS_MAP: dict[str, PlanStatus] = {
     "subscription.authenticated": PlanStatus.TRIAL,
     "subscription.activated": PlanStatus.ACTIVE,

@@ -81,6 +81,7 @@ def _make_tenant(*, plan_status: PlanStatus = PlanStatus.ACTIVE, mode: Automatio
         timezone="Asia/Kolkata",
         gcal_calendar_id="primary",
         gcal_access_token="ya29.test-token",
+        plan_tier="pro",
         automation_mode=mode,
         plan_status=plan_status,
     )

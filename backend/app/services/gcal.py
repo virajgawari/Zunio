@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agents.schemas import TimeSlot
 from app.core.config import Settings, get_settings
 from app.core.models import Appointment, AppointmentStatus, Lead, Tenant
+from app.services.billing import tenant_has_feature
 
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GCAL_API_BASE = "https://www.googleapis.com/calendar/v3"
@@ -271,7 +272,7 @@ class GoogleCalendarService:
 
         When ``db`` is given, confirmed DB rows (walk-ins, blocked time) are also busy.
         """
-        if not tenant.gcal_access_token:
+        if not tenant.gcal_access_token or not tenant_has_feature(tenant, "gcal_sync"):
             raise CalendarNotConnectedError(
                 f"Tenant {tenant.id} has no Google Calendar access token."
             )
@@ -349,7 +350,7 @@ class GoogleCalendarService:
         notes: str | None = None,
     ) -> Appointment:
         """Insert event into Google Calendar (if connected) and persist Appointment row."""
-        if not tenant.gcal_access_token:
+        if not tenant.gcal_access_token or not tenant_has_feature(tenant, "gcal_sync"):
             raise CalendarNotConnectedError(
                 f"Tenant {tenant.id} has no Google Calendar access token."
             )

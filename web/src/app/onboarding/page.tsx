@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { QrReceptionKit } from "@/components/QrReceptionKit";
+import { PLANS } from "@/lib/plans";
 import {
   api,
   ApiError,
@@ -70,8 +71,8 @@ const INTAKE_RULE_PRESETS: ReadonlyArray<{ label: string; rule: ServiceIntakeRul
 const STEPS = [
   { id: 1, num: "1", title: "Business Details", subtitle: "Name & open hours" },
   { id: 2, num: "2", title: "Prices & FAQs", subtitle: "Rate card & QR code" },
-  { id: 3, num: "3", title: "Calendar Sync", subtitle: "Optional · Coming soon" },
-  { id: 4, num: "4", title: "WhatsApp & Plan", subtitle: "Optional · Choose plan" },
+  { id: 3, num: "3", title: "Choose Plan", subtitle: "Starter or Pro" },
+  { id: 4, num: "4", title: "Connect Apps", subtitle: "WhatsApp & Calendar" },
 ] as const;
 
 const DEFAULT_HOURS: Record<string, string[]> = {
@@ -586,8 +587,8 @@ export default function OnboardingPage() {
     }
   };
 
-  const handleSelectPlan = async () => {
-    if (!activeTenant) return;
+  const handleSelectPlan = async (): Promise<boolean> => {
+    if (!activeTenant) return false;
     setBusy(true);
     setError(null);
     try {
@@ -602,8 +603,10 @@ export default function OnboardingPage() {
         plan_status: res.plan_status,
       });
       setPlanMessage(res.checkout_hint);
+      return true;
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to save billing plan.");
+      return false;
     } finally {
       setBusy(false);
     }
@@ -702,14 +705,14 @@ export default function OnboardingPage() {
         {step === 1 && (
           <form onSubmit={handleCreateTenant} className="space-y-5">
             <div>
-              <h2 className="text-base font-semibold text-[#111827]">
+              <h2 className="text-base font-semibold text-[#1F1C18]">
                 Tell us about your business
               </h2>
-              <p className="mt-1 text-sm text-[#6B7280]">
+              <p className="mt-1 text-sm text-[#6B645C]">
                 Customers will only be offered appointment slots within the open hours you set
                 below.
               </p>
-              <p className="mt-1 text-sm text-[#6B7280]">
+              <p className="mt-1 text-sm text-[#6B645C]">
                 Already set up?{" "}
                 <Link
                   href="/login?next=/onboarding"
@@ -722,7 +725,7 @@ export default function OnboardingPage() {
 
             <div className="grid gap-4 sm:grid-cols-2">
               <label className="block">
-                <span className="text-xs font-medium text-[#374151]">Business name</span>
+                <span className="text-xs font-medium text-[#3D3833]">Business name</span>
                 <input
                   required
                   value={businessName}
@@ -733,7 +736,7 @@ export default function OnboardingPage() {
               </label>
 
               <label className="block">
-                <span className="text-xs font-medium text-[#374151]">Category</span>
+                <span className="text-xs font-medium text-[#3D3833]">Category</span>
                 <select
                   value={category}
                   onChange={(e) => setCategory(e.target.value)}
@@ -747,7 +750,7 @@ export default function OnboardingPage() {
               </label>
 
               <label className="block">
-                <span className="text-xs font-medium text-[#374151]">Owner full name</span>
+                <span className="text-xs font-medium text-[#3D3833]">Owner full name</span>
                 <input
                   required
                   value={ownerName}
@@ -758,7 +761,7 @@ export default function OnboardingPage() {
               </label>
 
               <label className="block">
-                <span className="text-xs font-medium text-[#374151]">Owner email</span>
+                <span className="text-xs font-medium text-[#3D3833]">Owner email</span>
                 <input
                   required
                   type="email"
@@ -770,7 +773,7 @@ export default function OnboardingPage() {
               </label>
 
               <label className="block">
-                <span className="text-xs font-medium text-[#374151]">
+                <span className="text-xs font-medium text-[#3D3833]">
                   Your WhatsApp / Mobile Number
                 </span>
                 <input
@@ -780,13 +783,13 @@ export default function OnboardingPage() {
                   placeholder="+919820012345"
                   className={`${inputClass} font-mono`}
                 />
-                <span className="mt-1 block text-[11px] text-[#6B7280]">
+                <span className="mt-1 block text-[11px] text-[#6B645C]">
                   Include country code (e.g. +91 for India)
                 </span>
               </label>
 
               <label className="block">
-                <span className="text-xs font-medium text-[#374151]">Password</span>
+                <span className="text-xs font-medium text-[#3D3833]">Password</span>
                 <input
                   required
                   type="password"
@@ -796,13 +799,13 @@ export default function OnboardingPage() {
                   onChange={(e) => setPassword(e.target.value)}
                   className={inputClass}
                 />
-                <span className="mt-1 block text-[11px] text-[#6B7280]">
+                <span className="mt-1 block text-[11px] text-[#6B645C]">
                   At least 8 characters. You will use it to log in.
                 </span>
               </label>
 
               <label className="block">
-                <span className="text-xs font-medium text-[#374151]">Confirm password</span>
+                <span className="text-xs font-medium text-[#3D3833]">Confirm password</span>
                 <input
                   required
                   type="password"
@@ -815,7 +818,7 @@ export default function OnboardingPage() {
               </label>
 
               <label className="block">
-                <span className="text-xs font-medium text-[#374151]">Timezone</span>
+                <span className="text-xs font-medium text-[#3D3833]">Timezone</span>
                 <select
                   value={timezone}
                   onChange={(e) => setTimezone(e.target.value)}
@@ -864,10 +867,10 @@ export default function OnboardingPage() {
         {step === 2 && activeTenant && (
           <div className="space-y-6">
             <div>
-              <h2 className="text-base font-semibold text-[#111827]">
+              <h2 className="text-base font-semibold text-[#1F1C18]">
                 Add your services, prices &amp; timings
               </h2>
-              <p className="mt-1 text-sm text-[#6B7280]">
+              <p className="mt-1 text-sm text-[#6B645C]">
                 Your AI receptionist only quotes prices and timings you add here — it will never
                 guess or make up a price.
               </p>
@@ -899,7 +902,7 @@ export default function OnboardingPage() {
             <form onSubmit={handleIngest} className="space-y-4">
               {ingestTab !== "file" && (
                 <label className="block">
-                  <span className="text-xs font-medium text-[#374151]">Source label</span>
+                  <span className="text-xs font-medium text-[#3D3833]">Source label</span>
                   <input
                     value={rateCardLabel}
                     onChange={(e) => setRateCardLabel(e.target.value)}
@@ -911,7 +914,7 @@ export default function OnboardingPage() {
 
               {ingestTab === "text" && (
                 <label className="block">
-                  <span className="text-xs font-medium text-[#374151]">
+                  <span className="text-xs font-medium text-[#3D3833]">
                     Services, exact prices &amp; timings
                   </span>
                   <textarea
@@ -929,7 +932,7 @@ export default function OnboardingPage() {
 
               {ingestTab === "url" && (
                 <label className="block">
-                  <span className="text-xs font-medium text-[#374151]">Website URL</span>
+                  <span className="text-xs font-medium text-[#3D3833]">Website URL</span>
                   <input
                     required
                     type="url"
@@ -943,14 +946,14 @@ export default function OnboardingPage() {
 
               {ingestTab === "file" && (
                 <label className="block">
-                  <span className="text-xs font-medium text-[#374151]">
+                  <span className="text-xs font-medium text-[#3D3833]">
                     Rate card PDF or photo
                   </span>
                   <input
                     type="file"
                     accept="application/pdf,image/png,image/jpeg,image/webp"
                     onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
-                    className="mt-1.5 block w-full rounded-md border border-dashed border-[#D1D5DB] bg-[#F9FAFB] px-4 py-5 text-sm text-[#6B7280]"
+                    className="mt-1.5 block w-full rounded-md border border-dashed border-[#C9BFB1] bg-[#FBF8F3] px-4 py-5 text-sm text-[#6B645C]"
                   />
                 </label>
               )}
@@ -1209,18 +1212,18 @@ export default function OnboardingPage() {
               </div>
             </div>
 
-            <div className="border-t border-[#F3F4F6] pt-5">
-              <h3 className="text-xs font-semibold text-[#6B7280]">
+            <div className="border-t border-[#EFEAE2] pt-5">
+              <h3 className="text-xs font-semibold text-[#6B645C]">
                 Saved Price List &amp; FAQs ({chunks.length})
               </h3>
               {chunks.length === 0 ? (
                 <p className="mt-2 text-sm text-[#9CA3AF]">No prices or FAQs added yet.</p>
               ) : (
-                <ul className="mt-3 divide-y divide-[#F3F4F6]">
+                <ul className="mt-3 divide-y divide-[#EFEAE2]">
                   {chunks.map((chunk) => (
                     <li key={chunk.id} className="py-3">
-                      <div className="flex items-center justify-between gap-3 text-xs text-[#6B7280]">
-                        <span className="font-medium text-[#111827]">{chunk.source_label}</span>
+                      <div className="flex items-center justify-between gap-3 text-xs text-[#6B645C]">
+                        <span className="font-medium text-[#1F1C18]">{chunk.source_label}</span>
                         <div className="flex items-center gap-3">
                           <span className="uppercase">{chunk.source_type}</span>
                           {editingChunkId !== chunk.id && (
@@ -1291,7 +1294,7 @@ export default function OnboardingPage() {
             </div>
 
             {activeTenant.public_slug && (
-              <div className="border-t border-[#F3F4F6] pt-5">
+              <div className="border-t border-[#EFEAE2] pt-5">
                 <QrReceptionKit
                   businessName={activeTenant.business_name}
                   businessCategory={activeTenant.business_category}
@@ -1303,149 +1306,182 @@ export default function OnboardingPage() {
           </div>
         )}
 
-        {/* STEP 3 */}
+        {/* STEP 3: CHOOSE PLAN */}
         {step === 3 && activeTenant && (
-          <div className="space-y-5">
+          <div className="space-y-6" data-testid="plan-step">
             <div>
-              <span className="inline-block rounded-full bg-[#ECFDF5] px-2.5 py-0.5 text-[11px] font-medium text-[#065F46] ring-1 ring-inset ring-[#A7F3D0]">
-                Optional · You Can Skip This Step
+              <span className="inline-block rounded-full bg-[#E8F1EC] px-2.5 py-0.5 text-[11px] font-medium text-[#1B4332] ring-1 ring-inset ring-[#BBD3C6]">
+                Booking link active · 7-day trial
               </span>
-              <h2 className="mt-2 text-base font-semibold text-[#111827]">
-                Google Calendar Sync
-              </h2>
-              <p className="mt-1 text-sm text-[#6B7280]">
-                You do not need Google Calendar to start taking bookings today. Appointment slots
-                are already created automatically from your open hours in Step 1.
+              <h2 className="font-display mt-2 text-xl font-semibold text-[#1F1C18]">Choose your plan</h2>
+              <p className="mt-1 text-sm text-[#6B645C]">
+                Both plans include WhatsApp. Pro adds Google Calendar sync, unlimited conversations and
+                follow-ups. You can change plans any time.
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#E5E7EB] bg-[#F9FAFB] px-4 py-3.5">
-              <div>
-                <p className="text-sm font-medium text-[#111827]">
-                  Status:{" "}
-                  <span className={activeTenant.gcal_connected ? "text-[#059669]" : "text-[#6B7280]"}>
-                    {activeTenant.gcal_connected ? "Connected" : "Not connected (using business hours)"}
-                  </span>
-                </p>
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-semibold text-[#6B645C]">Billing</p>
+              <div className="inline-flex rounded-lg border border-[#E6DFD5] bg-[#EFEAE2] p-0.5 text-xs">
+                {(["razorpay", "dodo"] as const).map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => setBillingRegion(r)}
+                    className={`rounded-md px-2.5 py-1 font-medium ${
+                      billingRegion === r ? "bg-white text-[#1F1C18] shadow-2xs" : "text-[#6B645C]"
+                    }`}
+                  >
+                    {r === "razorpay" ? "India (INR)" : "Global (USD)"}
+                  </button>
+                ))}
               </div>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleStartGcal}
-                className="rounded-md border border-[#E5E7EB] bg-white px-3.5 py-1.5 text-xs font-medium text-[#374151] hover:bg-[#F3F4F6] disabled:opacity-50"
-              >
-                {busy ? "Preparing..." : "Connect Google Calendar"}
-              </button>
             </div>
 
-            {gcalAuthUrl && !gcalConfigured && (
-              <p className="rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-3 text-xs text-[#6B7280]">
-                Google Calendar sync is not enabled on this server yet. You can safely skip this
-                step — your booking slots already work automatically.
-              </p>
+            <div className="grid gap-4 sm:grid-cols-2">
+              {PLANS.map((p) => {
+                const selected = planTier === p.tier;
+                return (
+                  <button
+                    key={p.tier}
+                    type="button"
+                    data-testid={`plan-card-${p.tier}`}
+                    aria-pressed={selected}
+                    onClick={() => setPlanTier(p.tier)}
+                    className={`card-elevated relative rounded-2xl border p-5 text-left transition-colors ${
+                      selected ? "border-[#1B4332] ring-2 ring-[#1B4332]" : "border-[#E6DFD5] hover:border-[#C9BFB1]"
+                    }`}
+                  >
+                    {p.popular && (
+                      <span className="absolute right-4 top-4 rounded-full bg-[#1B4332] px-2.5 py-0.5 text-[11px] font-semibold text-white">
+                        Most popular
+                      </span>
+                    )}
+                    <p className="text-xs font-semibold uppercase tracking-wide text-[#7A7268]">{p.name}</p>
+                    <p className="font-display mt-2 text-3xl font-semibold text-[#1F1C18]">
+                      {billingRegion === "razorpay" ? p.inr : p.usd}
+                      <span className="text-sm font-normal text-[#7A7268]">/month</span>
+                    </p>
+                    <ul className="mt-4 space-y-2 text-sm text-[#3D3833]">
+                      {p.points.map((pt) => (
+                        <li key={pt} className="flex gap-2">
+                          <span aria-hidden className="mt-0.5 text-[#1B4332]">✓</span>
+                          <span>{pt}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </button>
+                );
+              })}
+            </div>
+
+            {planMessage && (
+              <p className="rounded-xl bg-[#E8F1EC] px-3 py-2 text-xs text-[#1B4332]">{planMessage}</p>
             )}
 
-            <div className="flex items-center justify-between border-t border-[#F3F4F6] pt-4">
+            <div className="flex items-center justify-between border-t border-[#EFEAE2] pt-4">
               <button
                 type="button"
                 onClick={() => setStep(2)}
-                className="text-xs font-medium text-[#6B7280] hover:text-[#111827]"
+                className="text-xs font-medium text-[#6B645C] hover:text-[#1F1C18]"
               >
                 &larr; Back to Prices &amp; FAQs
               </button>
               <button
                 type="button"
-                onClick={() => setStep(4)}
-                className="rounded-md bg-[#111827] px-4 py-2 text-xs font-medium text-white hover:bg-[#1F2937]"
+                data-testid="save-plan-continue"
+                disabled={busy}
+                onClick={async () => {
+                  if (await handleSelectPlan()) setStep(4);
+                }}
+                className="rounded-xl bg-[#1B4332] px-4 py-2 text-xs font-medium text-white hover:bg-[#143326] disabled:opacity-50"
               >
-                Continue to Plan Selection &rarr;
+                {busy ? "Saving..." : "Save plan & continue →"}
               </button>
             </div>
           </div>
         )}
 
-        {/* STEP 4 */}
+        {/* STEP 4: CONNECT */}
         {step === 4 && activeTenant && (
           <div className="space-y-6">
             <div>
-              <span className="inline-block rounded-full bg-[#ECFDF5] px-2.5 py-0.5 text-[11px] font-medium text-[#065F46] ring-1 ring-inset ring-[#A7F3D0]">
-                Booking Link Active · WhatsApp Optional
-              </span>
-              <h2 className="mt-2 text-base font-semibold text-[#111827]">
-                Choose Your Plan
-              </h2>
-              <p className="mt-1 text-sm text-[#6B7280]">
-                Your booking link and QR code are ready to share right now. Select a plan below,
-                or{" "}
-                <Link href={`/chat?tenant=${activeTenant.id}`} className="font-medium text-[#111827] underline">
+              <h2 className="font-display text-xl font-semibold text-[#1F1C18]">Connect your apps</h2>
+              <p className="mt-1 text-sm text-[#6B645C]">
+                Both are optional. Your booking link and QR code already work without them, or{" "}
+                <Link href={`/chat?tenant=${activeTenant.id}`} className="font-medium text-[#1B4332] underline">
                   try Test Chat
                 </Link>{" "}
                 first.
               </p>
             </div>
 
-            <div
-              data-testid="connect-whatsapp-card"
-              className="rounded-lg border border-[#E5E7EB] bg-white p-4"
-            >
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-[#111827]">Connect WhatsApp</p>
-                  <p className="mt-1 text-xs text-[#6B7280]">
+            <div className="grid gap-4 lg:grid-cols-2">
+              <div
+                data-testid="connect-whatsapp-card"
+                className="card-elevated overflow-hidden rounded-2xl border border-[#E6DFD5] bg-white"
+              >
+                <div className="flex items-center justify-between gap-3 bg-[#1B4332] px-4 py-3 text-white">
+                  <p className="text-sm font-semibold">WhatsApp</p>
+                  <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-medium">
+                    {activeTenant.whatsapp_connected ? "Connected" : "Not connected"}
+                  </span>
+                </div>
+                <div className="p-4">
+                  <p className="text-xs text-[#6B645C]">
                     {activeTenant.whatsapp_connected
                       ? "Your WhatsApp number is connected. Customers who message it get instant replies and can book."
-                      : "Let customers message your WhatsApp number and get instant replies and bookings. Optional: your booking link and QR code already work without it."}
+                      : "Let customers message your WhatsApp number and get instant replies and bookings."}
                   </p>
-                </div>
-                {activeTenant.whatsapp_connected ? (
-                  <span className="inline-block rounded-full bg-[#ECFDF5] px-2.5 py-0.5 text-[11px] font-medium text-[#065F46] ring-1 ring-inset ring-[#A7F3D0]">
-                    Connected
-                  </span>
-                ) : (
-                  <span className="inline-block rounded-full bg-[#F3F4F6] px-2.5 py-0.5 text-[11px] font-medium text-[#374151]">
-                    Not connected
-                  </span>
-                )}
-              </div>
 
-              {!activeTenant.whatsapp_connected && (
-                <div className="mt-3 space-y-3">
-                  <div className="rounded-md bg-[#F9FAFB] px-3 py-2.5 text-xs text-[#374151]">
-                    <p className="font-medium text-[#111827]">Before you connect, have these ready:</p>
-                    <ul className="mt-1.5 list-disc space-y-1 pl-4">
-                      <li>A Facebook login that is an admin of your Meta Business account (you can create one in the pop-up).</li>
-                      <li>A phone number that can receive an SMS or call. It must not be active on the WhatsApp app (or be ready to remove it from there).</li>
-                      <li>Your business name, website and country for the WhatsApp business profile.</li>
-                      <li>Later, for higher limits: Meta business verification and a payment method (Meta bills you directly for template messages; replies within 24 hours are free).</li>
-                    </ul>
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="whatsapp-embedded-signup"
-                    onClick={handleEmbeddedSignup}
-                    disabled={!WA_SIGNUP_CONFIGURED || waSignupBusy || busy}
-                    className="rounded-md bg-[#1B4332] px-4 py-2 text-sm font-medium text-white hover:bg-[#143225] disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {waSignupBusy ? "Waiting for Meta…" : "Connect WhatsApp with Meta"}
-                  </button>
-                  {!WA_SIGNUP_CONFIGURED && (
-                    <p className="text-xs text-[#9A6700]">
-                      One-click connect isn&apos;t enabled on this site yet. Use the advanced option below if you already have your Meta credentials.
-                    </p>
+                  {!activeTenant.whatsapp_connected && (
+                    <div className="mt-3 space-y-3">
+                      <p className="text-xs font-semibold text-[#1F1C18]">What you need</p>
+                      <ol className="space-y-2 text-xs text-[#3D3833]">
+                        {[
+                          "A Facebook login that is admin of your Meta Business account (you can create one in the pop-up).",
+                          "A phone number that can get an SMS or call and is not active on the WhatsApp app.",
+                          "Your business name, website and country for the WhatsApp business profile.",
+                        ].map((t, i) => (
+                          <li key={t} className="flex gap-2.5">
+                            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#E8F1EC] text-[11px] font-semibold text-[#1B4332]">
+                              {i + 1}
+                            </span>
+                            <span>{t}</span>
+                          </li>
+                        ))}
+                      </ol>
+                      <p className="rounded-xl border border-[#E6DFD5] bg-[#FBF8F3] px-3 py-2 text-[11px] text-[#6B645C]">
+                        Meta bills you directly for template messages (such as reminders). Replies within 24
+                        hours are free. For higher limits later, Meta asks for business verification.
+                      </p>
+                      <button
+                        type="button"
+                        data-testid="whatsapp-embedded-signup"
+                        onClick={handleEmbeddedSignup}
+                        disabled={!WA_SIGNUP_CONFIGURED || waSignupBusy || busy}
+                        className="rounded-xl bg-[#1B4332] px-4 py-2 text-sm font-medium text-white hover:bg-[#143326] disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {waSignupBusy ? "Waiting for Meta…" : "Connect WhatsApp with Meta"}
+                      </button>
+                      {!WA_SIGNUP_CONFIGURED && (
+                        <p className="text-xs text-[#9A6700]">
+                          One-click connect isn&apos;t enabled on this site yet. Use the advanced option below if you already have your Meta credentials.
+                        </p>
+                      )}
+                    </div>
                   )}
-                </div>
-              )}
 
-              <details className="mt-3 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-3">
-                <summary className="cursor-pointer text-xs font-medium text-[#6B7280]">
+              <details className="mt-3 rounded-md border border-[#E6DFD5] bg-[#FBF8F3] p-3">
+                <summary className="cursor-pointer text-xs font-medium text-[#6B645C]">
                   Advanced: enter WhatsApp Cloud API details yourself
                 </summary>
                 <form onSubmit={handleConnectWhatsApp} className="mt-3 space-y-3">
-                  <p className="text-xs text-[#6B7280]">
+                  <p className="text-xs text-[#6B645C]">
                     Only if you already have a Meta app. Find these in Meta for Developers → your app → WhatsApp → API Setup. Fields marked * are required.
                   </p>
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <label className="block text-xs font-medium text-[#374151]">
+                    <label className="block text-xs font-medium text-[#3D3833]">
                       WhatsApp Business Account ID
                       <input
                         value={waWabaId}
@@ -1453,9 +1489,9 @@ export default function OnboardingPage() {
                         placeholder="e.g. 1037652672077291"
                         className={`${inputClass} font-mono`}
                       />
-                      <span className="mt-1 block font-normal text-[#6B7280]">Used to subscribe to message events.</span>
+                      <span className="mt-1 block font-normal text-[#6B645C]">Used to subscribe to message events.</span>
                     </label>
-                    <label className="block text-xs font-medium text-[#374151]">
+                    <label className="block text-xs font-medium text-[#3D3833]">
                       Phone Number ID *
                       <input
                         required
@@ -1464,9 +1500,9 @@ export default function OnboardingPage() {
                         placeholder="e.g. 1534782526375675"
                         className={`${inputClass} font-mono`}
                       />
-                      <span className="mt-1 block font-normal text-[#6B7280]">The ID of the number, not the phone number itself.</span>
+                      <span className="mt-1 block font-normal text-[#6B645C]">The ID of the number, not the phone number itself.</span>
                     </label>
-                    <label className="block text-xs font-medium text-[#374151]">
+                    <label className="block text-xs font-medium text-[#3D3833]">
                       Display phone number
                       <input
                         value={waDisplayPhone}
@@ -1474,9 +1510,9 @@ export default function OnboardingPage() {
                         placeholder="+91 98765 43210"
                         className={`${inputClass} font-mono`}
                       />
-                      <span className="mt-1 block font-normal text-[#6B7280]">Shown to you in the dashboard.</span>
+                      <span className="mt-1 block font-normal text-[#6B645C]">Shown to you in the dashboard.</span>
                     </label>
-                    <label className="block text-xs font-medium text-[#374151]">
+                    <label className="block text-xs font-medium text-[#3D3833]">
                       Permanent Access Token *
                       <input
                         required
@@ -1486,94 +1522,98 @@ export default function OnboardingPage() {
                         placeholder="Paste your system-user token"
                         className={`${inputClass} font-mono`}
                       />
-                      <span className="mt-1 block font-normal text-[#6B7280]">Stored encrypted. Never shown again.</span>
+                      <span className="mt-1 block font-normal text-[#6B645C]">Stored encrypted. Never shown again.</span>
                     </label>
                   </div>
                   <button
                     type="submit"
                     disabled={busy}
-                    className="rounded-md border border-[#E5E7EB] bg-white px-3.5 py-1.5 text-xs font-medium text-[#374151] hover:bg-[#F9FAFB]"
+                    className="rounded-md border border-[#E6DFD5] bg-white px-3.5 py-1.5 text-xs font-medium text-[#3D3833] hover:bg-[#FBF8F3]"
                   >
                     Save WhatsApp Credentials
                   </button>
                 </form>
               </details>
-            </div>
-
-            {/* Billing Selection */}
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-semibold text-[#6B7280]">Billing Plan</p>
-                <div className="inline-flex rounded-md border border-[#E5E7EB] bg-[#F3F4F6] p-0.5 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setBillingRegion("razorpay")}
-                    className={`rounded px-2.5 py-1 font-medium ${
-                      billingRegion === "razorpay" ? "bg-white text-[#111827] shadow-2xs" : "text-[#6B7280]"
-                    }`}
-                  >
-                    India (INR)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setBillingRegion("dodo")}
-                    className={`rounded px-2.5 py-1 font-medium ${
-                      billingRegion === "dodo" ? "bg-white text-[#111827] shadow-2xs" : "text-[#6B7280]"
-                    }`}
-                  >
-                    Global (USD)
-                  </button>
                 </div>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-2">
-                {(["starter", "pro"] as const).map((tier) => (
-                  <button
-                    key={tier}
-                    type="button"
-                    onClick={() => setPlanTier(tier)}
-                    className={`rounded-lg border p-4 text-left transition-colors ${
-                      planTier === tier
-                        ? "border-[#111827] bg-[#F9FAFB]"
-                        : "border-[#E5E7EB] bg-white hover:border-[#D1D5DB]"
-                    }`}
-                  >
-                    <p className="text-xs font-semibold uppercase text-[#6B7280]">{tier}</p>
-                    <p className="mt-1 text-xl font-semibold text-[#111827]">
-                      {billingRegion === "razorpay"
-                        ? tier === "starter"
-                          ? "₹999/mo"
-                          : "₹2,499/mo"
-                        : tier === "starter"
-                          ? "$39/mo"
-                          : "$89/mo"}
-                    </p>
-                  </button>
-                ))}
+              <div
+                data-testid="connect-calendar-card"
+                className="card-elevated overflow-hidden rounded-2xl border border-[#E6DFD5] bg-white"
+              >
+                <div className="flex items-center justify-between gap-3 bg-[#EFEAE2] px-4 py-3 text-[#1F1C18]">
+                  <p className="text-sm font-semibold">Google Calendar</p>
+                  <span className="rounded-full bg-[#1B4332] px-2.5 py-0.5 text-[11px] font-semibold text-white">
+                    Pro
+                  </span>
+                </div>
+                <div className="space-y-3 p-4">
+                  <p className="text-xs text-[#6B645C]">
+                    Optional. Slots are already created from your open hours; Calendar sync also blocks
+                    times you are busy elsewhere and adds each booking to your calendar.
+                  </p>
+                  {activeTenant.plan_tier === "pro" ? (
+                    <>
+                      <p className="text-sm font-medium text-[#1F1C18]">
+                        Status:{" "}
+                        <span className={activeTenant.gcal_connected ? "text-[#1B4332]" : "text-[#6B645C]"}>
+                          {activeTenant.gcal_connected ? "Connected" : "Not connected (using business hours)"}
+                        </span>
+                      </p>
+                      <button
+                        type="button"
+                        data-testid="connect-gcal"
+                        disabled={busy}
+                        onClick={handleStartGcal}
+                        className="rounded-xl border border-[#E6DFD5] bg-white px-3.5 py-1.5 text-xs font-medium text-[#3D3833] hover:bg-[#FBF8F3] disabled:opacity-50"
+                      >
+                        {busy ? "Preparing..." : "Connect Google Calendar"}
+                      </button>
+                      {gcalAuthUrl && !gcalConfigured && (
+                        <p className="rounded-xl border border-[#E6DFD5] bg-[#FBF8F3] p-3 text-xs text-[#6B645C]">
+                          Google Calendar sync is not enabled on this server yet. You can safely skip it.
+                        </p>
+                      )}
+                    </>
+                  ) : (
+                    <div
+                      data-testid="gcal-locked"
+                      className="space-y-2 rounded-xl border border-dashed border-[#C9BFB1] bg-[#FBF8F3] p-3"
+                    >
+                      <p className="text-xs text-[#3D3833]">
+                        🔒 Calendar sync is included in the Pro plan.
+                      </p>
+                      <button
+                        type="button"
+                        data-testid="upgrade-to-pro"
+                        onClick={() => {
+                          setPlanTier("pro");
+                          setStep(3);
+                        }}
+                        className="rounded-xl bg-[#1B4332] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#143326]"
+                      >
+                        Upgrade to Pro
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
+            </div>
 
-              {planMessage && (
-                <p className="rounded-md bg-[#ECFDF5] px-3 py-2 text-xs text-[#065F46]">
-                  {planMessage}
-                </p>
-              )}
-
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleSelectPlan}
-                  className="rounded-md border border-[#E5E7EB] bg-white px-4 py-2 text-xs font-medium text-[#111827] hover:bg-[#F9FAFB]"
-                >
-                  Save Plan Selection
-                </button>
-                <Link
-                  href={`/chat?tenant=${activeTenant.id}`}
-                  className="rounded-md bg-[#111827] px-4 py-2 text-xs font-medium text-white hover:bg-[#1F2937]"
-                >
-                  Open Website Chat &rarr;
-                </Link>
-              </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#EFEAE2] pt-4">
+              <button
+                type="button"
+                onClick={() => setStep(3)}
+                className="text-xs font-medium text-[#6B645C] hover:text-[#1F1C18]"
+              >
+                &larr; Back to plan
+              </button>
+              <Link
+                href={`/chat?tenant=${activeTenant.id}`}
+                className="rounded-xl bg-[#1B4332] px-4 py-2 text-xs font-medium text-white hover:bg-[#143326]"
+              >
+                Open Website Chat &rarr;
+              </Link>
             </div>
           </div>
         )}

@@ -334,6 +334,7 @@ def test_gcal_oauth_start_and_callback_encrypts_tokens() -> None:
         },
     ).json()
     tid = tenant_data["id"]
+    db.tenants[0].plan_tier = "pro"
 
     start_res = client.get(f"/api/onboarding/gcal/start?tenant_id={tid}")
     assert start_res.status_code == 200
@@ -350,6 +351,39 @@ def test_gcal_oauth_start_and_callback_encrypts_tokens() -> None:
     assert decrypt_token(stored.gcal_access_token, _fake_settings()) == "gcal-access-auth123"
     assert stored.gcal_refresh_token is not None
     assert decrypt_token(stored.gcal_refresh_token, _fake_settings()) == "gcal-refresh-auth123"
+
+
+def test_gcal_oauth_is_pro_only() -> None:
+    db = _InMemoryOnboardingDB()
+    client = _build_client(db)
+    tid = client.post(
+        "/api/onboarding/tenants",
+        json={
+            "business_name": "Starter Salon",
+            "owner_name": "Sam",
+            "owner_email": "sam@startersalon.in",
+            "owner_whatsapp_phone": "+919820055555",
+        },
+    ).json()["id"]
+    assert db.tenants[0].plan_tier == "starter"
+
+    start_res = client.get(f"/api/onboarding/gcal/start?tenant_id={tid}")
+    assert start_res.status_code == 402
+    assert "Pro feature" in start_res.json()["detail"]
+
+    cb_res = client.get(f"/api/onboarding/gcal/callback?code=auth123&state={tid}")
+    assert cb_res.status_code == 402
+    assert db.tenants[0].gcal_access_token is None
+
+
+def test_tenant_has_feature_by_tier() -> None:
+    from types import SimpleNamespace
+
+    from app.services.billing import tenant_has_feature
+
+    assert tenant_has_feature(SimpleNamespace(plan_tier="pro"), "gcal_sync") is True
+    assert tenant_has_feature(SimpleNamespace(plan_tier="starter"), "gcal_sync") is False
+    assert tenant_has_feature(SimpleNamespace(plan_tier="starter"), "whatsapp") is True
 
 
 def test_whatsapp_v4_connect_encrypts_token() -> None:
