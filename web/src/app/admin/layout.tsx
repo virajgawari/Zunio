@@ -6,7 +6,6 @@ import { useEffect, useState, type ReactNode } from "react";
 
 import { ErrorBox } from "@/components/admin";
 import { api, ApiError } from "@/lib/api";
-import { loginHref } from "@/lib/useSession";
 
 const TABS = [
   { href: "/admin", label: "Overview" },
@@ -22,16 +21,28 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
   const [state, setState] = useState<"checking" | "ok" | "forbidden" | "error">("checking");
 
   // The backend enforces admin access; this probe only decides what to render.
+  const isLogin = pathname === "/admin/login";
   useEffect(() => {
+    if (isLogin) return;
     api
       .adminHealth()
       .then(() => setState("ok"))
       .catch((err) => {
-        if (err instanceof ApiError && err.status === 401) router.replace(loginHref(pathname));
+        if (err instanceof ApiError && err.status === 401) router.replace(`/admin/login?next=${encodeURIComponent(pathname)}`);
         else if (err instanceof ApiError && err.status === 403) setState("forbidden");
         else setState("error");
       });
-  }, [pathname, router]);
+  }, [pathname, router, isLogin]);
+
+  async function logout() {
+    try {
+      await api.logout();
+    } finally {
+      router.replace("/admin/login");
+    }
+  }
+
+  if (isLogin) return <>{children}</>;
 
   const active = (href: string) => (href === "/admin" ? pathname === href : pathname.startsWith(href));
 
@@ -52,6 +63,13 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
             </Link>
           ))}
         </nav>
+        <button
+          type="button"
+          onClick={() => void logout()}
+          className="rounded-full border border-[#E2D9CE] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#1F1C18]"
+        >
+          Log out
+        </button>
       </div>
       <div className="mt-6">
         {state === "ok" ? (

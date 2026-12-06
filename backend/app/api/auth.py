@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import logging
 import secrets
 import uuid
@@ -15,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.onboarding import TenantResponse, serialize_tenant
 from app.core.auth import (
     ADMIN_RETURN_COOKIE_NAME,
+    ADMIN_SESSION_MINUTES,
     SESSION_COOKIE_NAME,
     AuthClaims,
     create_access_token,
@@ -86,7 +88,7 @@ class AuthTokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     expires_in: int
-    tenant: TenantResponse
+    tenant: TenantResponse | None = None
 
 
 class VisitorSessionRequest(BaseModel):
@@ -102,14 +104,17 @@ class VisitorSessionResponse(BaseModel):
     expires_in: int
 
 
-def _set_session_cookie(response: Response, token: str, settings: Settings) -> None:
+def _set_session_cookie(
+    response: Response, token: str, settings: Settings, max_age_minutes: int | None = None
+) -> None:
+    minutes = max_age_minutes if max_age_minutes is not None else settings.jwt_expire_minutes
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=token,
         httponly=True,
         secure=settings.app_env.strip().lower() == "production",
         samesite="lax",
-        max_age=settings.jwt_expire_minutes * 60,
+        max_age=minutes * 60,
         path="/",
     )
 
@@ -215,6 +220,50 @@ async def login_vendor(
     )
 
 
+@router.post("/admin-login", response_model=AuthTokenResponse)
+async def admin_login(
+    payload: LoginRequest,
+    request: Request,
+    response: Response,
+    settings: Settings = Depends(get_settings),
+) -> AuthTokenResponse:
+    """Founder-only login: email + password hash from env, no business account needed."""
+    allowed, retry_after = rate_limiter.check(
+        f"admin-login-ip:{extract_client_ip(request)}", limit=5, window_seconds=900.0
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many login attempts. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+    founder_email = settings.founder_admin_email.strip().lower()
+    password_hash = settings.founder_admin_password_hash.strip()
+    if not founder_email or not password_hash:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Admin login is not configured.",
+        )
+    # Always verify the password first so timing doesn't reveal whether the email matched.
+    password_ok = verify_password(payload.password, password_hash)
+    email_ok = hmac.compare_digest(payload.email.strip().lower(), founder_email)
+    if not (password_ok and email_ok):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    token = create_access_token(
+        tenant_id=None,
+        email=founder_email,
+        role="admin",
+        settings=settings,
+        expires_minutes=ADMIN_SESSION_MINUTES,
+    )
+    _set_session_cookie(response, token, settings, ADMIN_SESSION_MINUTES)
+    return AuthTokenResponse(access_token=token, expires_in=ADMIN_SESSION_MINUTES * 60)
+
+
 @router.post("/forgot-password")
 async def forgot_password(
     payload: ForgotPasswordRequest,
@@ -296,6 +345,12 @@ async def get_authenticated_me(
     db: AsyncSession = Depends(get_db),
 ) -> TenantResponse:
     """Return the authenticated tenant profile."""
+    if claims.tenant_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="No business session.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     result = await db.execute(select(Tenant).where(Tenant.id == claims.tenant_id))
     tenant = result.scalar_one_or_none()
     if tenant is None:
@@ -326,15 +381,18 @@ async def stop_impersonation(
         admin_claims.role == "admin" or (founder_email and admin_claims.email == founder_email)
     ):
         raise HTTPException(status_code=403, detail="Saved session is not an admin session.")
-    tenant = await db.get(Tenant, admin_claims.tenant_id)
-    if tenant is None:
-        raise HTTPException(status_code=404, detail="Tenant not found.")
-    _set_session_cookie(response, saved, settings)
+    tenant = None
+    if admin_claims.tenant_id is not None:
+        tenant = await db.get(Tenant, admin_claims.tenant_id)
+        if tenant is None:
+            raise HTTPException(status_code=404, detail="Tenant not found.")
+    remaining = max(admin_claims.exp - int(datetime.now(UTC).timestamp()), 0)
+    _set_session_cookie(response, saved, settings, max(remaining // 60, 1))
     response.delete_cookie(key=ADMIN_RETURN_COOKIE_NAME, path="/")
     return AuthTokenResponse(
         access_token=saved,
-        expires_in=max(admin_claims.exp - int(datetime.now(UTC).timestamp()), 0),
-        tenant=serialize_tenant(tenant),
+        expires_in=remaining,
+        tenant=serialize_tenant(tenant) if tenant is not None else None,
     )
 
 

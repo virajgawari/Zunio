@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     visitor_token_expire_minutes: int = 60 * 24  # 24 hours
     founder_admin_email: str = ""
     founder_admin_secret: str = ""
+    founder_admin_password_hash: str = ""
     rate_limit_ip_per_minute: int = 20
     rate_limit_tenant_per_minute: int = 200
 

@@ -88,7 +88,8 @@ export interface AuthTokenResponse {
   access_token: string;
   token_type: string;
   expires_in: number;
-  tenant: Tenant;
+  /** Null for the standalone founder admin session. */
+  tenant: Tenant | null;
 }
 
 export interface RegisterPayload {
@@ -445,13 +446,19 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   register: (payload: RegisterPayload) =>
-    request<AuthTokenResponse>("/api/auth/register", {
+    request<AuthTokenResponse & { tenant: Tenant }>("/api/auth/register", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
 
   login: (payload: { email: string; password: string }) =>
     request<AuthTokenResponse>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  adminLogin: (payload: { email: string; password: string }) =>
+    request<AuthTokenResponse>("/api/auth/admin-login", {
       method: "POST",
       body: JSON.stringify(payload),
     }),

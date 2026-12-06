@@ -23,6 +23,7 @@ from app.core.models import Tenant
 
 SESSION_COOKIE_NAME = "zeroleak_session"
 ADMIN_RETURN_COOKIE_NAME = "zeroleak_admin_return"
+ADMIN_SESSION_MINUTES = 720  # standalone founder admin sessions last 12 h
 PBKDF2_ITERATIONS = 600_000
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
@@ -36,7 +37,7 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 
 class AuthClaims(BaseModel):
     sub: str
-    tenant_id: uuid.UUID
+    tenant_id: uuid.UUID | None = None  # None only for the standalone founder admin session
     email: str
     role: Literal["vendor", "admin"] = "vendor"
     token_type: Literal["vendor"] = "vendor"
@@ -177,7 +178,7 @@ def _jwt_decode(token: str, secret: str) -> dict[str, Any]:
 
 def create_access_token(
     *,
-    tenant_id: uuid.UUID,
+    tenant_id: uuid.UUID | None,
     email: str,
     role: str = "vendor",
     settings: Settings | None = None,
@@ -190,9 +191,12 @@ def create_access_token(
     ttl = expires_minutes if expires_minutes is not None else cfg.jwt_expire_minutes
     exp = now + timedelta(minutes=ttl)
     normalized_role = "admin" if role == "admin" else "vendor"
+    if tenant_id is None:
+        if normalized_role != "admin" or impersonated_by:
+            raise ValueError("Only a plain admin session may have no tenant.")
     payload = {
-        "sub": str(tenant_id),
-        "tenant_id": str(tenant_id),
+        "sub": str(tenant_id) if tenant_id else "founder-admin",
+        "tenant_id": str(tenant_id) if tenant_id else None,
         "email": email.strip().lower(),
         "role": normalized_role,
         "token_type": "vendor",
@@ -257,7 +261,10 @@ def decode_access_token(token: str, settings: Settings | None = None) -> AuthCla
     raw = _jwt_decode(token, cfg.secret_key)
     if raw.get("token_type") != "vendor":
         raise ValueError("Token is not a vendor access token")
-    return AuthClaims.model_validate(raw)
+    claims = AuthClaims.model_validate(raw)
+    if claims.tenant_id is None and (claims.role != "admin" or claims.imp):
+        raise ValueError("Token has no tenant")
+    return claims
 
 
 def create_visitor_token(
