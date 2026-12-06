@@ -133,6 +133,7 @@ class TenantResponse(BaseModel):
     plan_status: PlanStatus
     trial_ends_at: datetime | None = None
     created_at: datetime | None = None
+    impersonated_by: str | None = None
 
 
 class ServiceIntakeRulesUpdateRequest(BaseModel):

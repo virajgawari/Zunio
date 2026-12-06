@@ -22,6 +22,7 @@ from app.core.config import Settings, get_settings
 from app.core.models import Tenant
 
 SESSION_COOKIE_NAME = "zeroleak_session"
+ADMIN_RETURN_COOKIE_NAME = "zeroleak_admin_return"
 PBKDF2_ITERATIONS = 600_000
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
@@ -39,6 +40,7 @@ class AuthClaims(BaseModel):
     email: str
     role: Literal["vendor", "admin"] = "vendor"
     token_type: Literal["vendor"] = "vendor"
+    imp: str | None = None  # admin email when this session is an impersonation
     iat: int
     exp: int
 
@@ -180,6 +182,7 @@ def create_access_token(
     role: str = "vendor",
     settings: Settings | None = None,
     expires_minutes: int | None = None,
+    impersonated_by: str | None = None,
 ) -> str:
     """Create an HS256 JWT for an authenticated vendor owner or founder admin."""
     cfg = settings or get_settings()
@@ -196,6 +199,10 @@ def create_access_token(
         "iat": int(now.timestamp()),
         "exp": int(exp.timestamp()),
     }
+    if impersonated_by:
+        # Impersonation sessions are always plain vendor sessions.
+        payload["role"] = "vendor"
+        payload["imp"] = impersonated_by.strip().lower()
     return _jwt_encode(payload, cfg.secret_key)
 
 
@@ -332,6 +339,11 @@ async def require_founder_admin(
         return claims
 
     if claims is not None:
+        if claims.imp:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: impersonation sessions cannot access admin routes.",
+            )
         founder_email = settings.founder_admin_email.strip().lower()
         if claims.role == "admin" or (founder_email and claims.email == founder_email):
             return claims

@@ -169,3 +169,76 @@ def test_plan_patch_validates_and_audits() -> None:
 def test_unknown_tenant_404() -> None:
     r = _client(_DB(None)).post(f"/api/admin/tenants/{TID}/suspend", json={"reason": "abuse"}, headers=ADMIN)
     assert r.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Impersonation
+# ---------------------------------------------------------------------------
+
+ADMIN_TID = uuid.uuid4()
+
+
+def _admin_token() -> str:
+    return create_access_token(tenant_id=ADMIN_TID, email="founder@zeroleak.ai", role="admin", settings=SETTINGS)
+
+
+def test_impersonate_requires_session_cookie() -> None:
+    c = _client(_DB(_tenant()))
+    r = c.post(f"/api/admin/tenants/{TID}/impersonate", headers=ADMIN)
+    assert r.status_code == 400
+
+
+def test_impersonate_sets_vendor_token_and_audits() -> None:
+    from app.core.auth import ADMIN_RETURN_COOKIE_NAME, SESSION_COOKIE_NAME, decode_access_token
+
+    db = _DB(_tenant())
+    c = _client(db)
+    admin = _admin_token()
+    c.cookies.set(SESSION_COOKIE_NAME, admin, domain="testserver.local", path="/")
+    r = c.post(f"/api/admin/tenants/{TID}/impersonate")
+    assert r.status_code == 200, r.text
+    claims = decode_access_token(c.cookies.get(SESSION_COOKIE_NAME), SETTINGS)
+    assert claims.role == "vendor" and claims.tenant_id == TID and claims.imp == "founder@zeroleak.ai"
+    assert c.cookies.get(ADMIN_RETURN_COOKIE_NAME) == admin
+    assert [a.action for a in db.added if isinstance(a, AdminAuditLog)] == ["impersonate"]
+    # Impersonated session can never reach admin routes, and /me reports it.
+    # (cookies are Secure in production, so replay the token as a bearer header)
+    imp_token = c.cookies.get(SESSION_COOKIE_NAME)
+    assert c.get("/api/admin/tenants", headers={"Authorization": f"Bearer {imp_token}"}).status_code == 403
+
+
+def test_impersonation_token_blocked_even_for_founder_email() -> None:
+    tok = create_access_token(
+        tenant_id=TID, email="founder@zeroleak.ai", role="admin", settings=SETTINGS,
+        impersonated_by="founder@zeroleak.ai",
+    )
+    c = _client(_DB(_tenant()))
+    assert c.get("/api/admin/tenants", headers={"Authorization": f"Bearer {tok}"}).status_code == 403
+
+
+def test_stop_impersonation_restores_admin() -> None:
+    from app.core.auth import ADMIN_RETURN_COOKIE_NAME, SESSION_COOKIE_NAME
+
+    admin_tenant = _tenant()
+    admin_tenant.id = ADMIN_TID
+    admin_tenant.business_category = "other"
+    admin_tenant.timezone = "Asia/Kolkata"
+    admin_tenant.whatsapp_connected = False
+    admin_tenant.gcal_connected = False
+    admin_tenant.working_hours = {}
+    c = _client(_DB(admin_tenant))
+    assert c.post("/api/auth/stop-impersonation").status_code == 400
+    admin = _admin_token()
+    c.cookies.set(ADMIN_RETURN_COOKIE_NAME, admin, domain="testserver.local", path="/")
+    r = c.post("/api/auth/stop-impersonation")
+    assert r.status_code == 200, r.text
+    assert c.cookies.get(SESSION_COOKIE_NAME) == admin
+
+
+def test_stop_impersonation_rejects_non_admin_return_cookie() -> None:
+    from app.core.auth import ADMIN_RETURN_COOKIE_NAME
+
+    c = _client(_DB(_tenant()))
+    vendor = create_access_token(tenant_id=TID, email="a@smile.in", role="vendor", settings=SETTINGS)
+    c.cookies.set(ADMIN_RETURN_COOKIE_NAME, vendor, domain="testserver.local", path="/")
+    assert c.post("/api/auth/stop-impersonation").status_code == 403

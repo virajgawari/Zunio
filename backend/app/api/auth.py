@@ -6,17 +6,19 @@ import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.onboarding import TenantResponse, serialize_tenant
 from app.core.auth import (
+    ADMIN_RETURN_COOKIE_NAME,
     SESSION_COOKIE_NAME,
     AuthClaims,
     create_access_token,
     create_visitor_token,
+    decode_access_token,
     ensure_unique_slug,
     hash_password,
     require_authenticated_vendor,
@@ -206,7 +208,42 @@ async def get_authenticated_me(
     tenant = result.scalar_one_or_none()
     if tenant is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found.")
-    return serialize_tenant(tenant)
+    data = serialize_tenant(tenant)
+    if claims.imp:
+        data = data.model_copy(update={"impersonated_by": claims.imp})
+    return data
+
+
+@router.post("/stop-impersonation", response_model=AuthTokenResponse)
+async def stop_impersonation(
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> AuthTokenResponse:
+    """End an impersonation session and restore the founder's saved admin session."""
+    saved = request.cookies.get(ADMIN_RETURN_COOKIE_NAME, "")
+    if not saved:
+        raise HTTPException(status_code=400, detail="No admin session to return to.")
+    try:
+        admin_claims = decode_access_token(saved, settings)
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail="Saved admin session expired.") from exc
+    founder_email = settings.founder_admin_email.strip().lower()
+    if admin_claims.imp or not (
+        admin_claims.role == "admin" or (founder_email and admin_claims.email == founder_email)
+    ):
+        raise HTTPException(status_code=403, detail="Saved session is not an admin session.")
+    tenant = await db.get(Tenant, admin_claims.tenant_id)
+    if tenant is None:
+        raise HTTPException(status_code=404, detail="Tenant not found.")
+    _set_session_cookie(response, saved, settings)
+    response.delete_cookie(key=ADMIN_RETURN_COOKIE_NAME, path="/")
+    return AuthTokenResponse(
+        access_token=saved,
+        expires_in=max(admin_claims.exp - int(datetime.now(UTC).timestamp()), 0),
+        tenant=serialize_tenant(tenant),
+    )
 
 
 # ---------------------------------------------------------------------------

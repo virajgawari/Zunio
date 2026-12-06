@@ -11,12 +11,19 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import Text, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.auth import AuthClaims, require_founder_admin
+from app.core.auth import (
+    ADMIN_RETURN_COOKIE_NAME,
+    SESSION_COOKIE_NAME,
+    AuthClaims,
+    create_access_token,
+    require_founder_admin,
+)
+from app.core.config import Settings, get_settings
 from app.core.db import get_db
 from app.core.models import (
     AdminAuditLog,
@@ -588,6 +595,63 @@ async def patch_tenant_plan(
     )
     await db.commit()
     return OkResponse()
+
+
+IMPERSONATION_MINUTES = 60
+
+
+class ImpersonateResponse(BaseModel):
+    ok: bool = True
+    tenant_id: uuid.UUID
+    expires_in: int
+
+
+@router.post("/tenants/{tenant_id}/impersonate", response_model=ImpersonateResponse)
+async def impersonate_tenant(
+    tenant_id: uuid.UUID,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    admin: AuthClaims | None = Depends(require_founder_admin),
+    settings: Settings = Depends(get_settings),
+) -> ImpersonateResponse:
+    """Swap the founder's session for a 1h vendor session on the tenant (audited)."""
+    saved = request.cookies.get(SESSION_COOKIE_NAME, "")
+    if admin is None or not saved:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Impersonation requires a signed-in admin session.",
+        )
+    tenant = await _get_tenant(db, tenant_id)
+    token = create_access_token(
+        tenant_id=tenant.id,
+        email=tenant.owner_email,
+        role="vendor",
+        settings=settings,
+        expires_minutes=IMPERSONATION_MINUTES,
+        impersonated_by=admin.email,
+    )
+    response.set_cookie(
+        key=ADMIN_RETURN_COOKIE_NAME,
+        value=saved,
+        httponly=True,
+        secure=settings.app_env.strip().lower() == "production",
+        samesite="lax",
+        max_age=settings.jwt_expire_minutes * 60,
+        path="/",
+    )
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        secure=settings.app_env.strip().lower() == "production",
+        samesite="lax",
+        max_age=IMPERSONATION_MINUTES * 60,
+        path="/",
+    )
+    await _audit(db, admin, "impersonate", tenant_id, {"minutes": IMPERSONATION_MINUTES})
+    await db.commit()
+    return ImpersonateResponse(tenant_id=tenant.id, expires_in=IMPERSONATION_MINUTES * 60)
 
 
 def _jsonable(value: Any) -> Any:
