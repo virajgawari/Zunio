@@ -15,7 +15,7 @@ from app.services.llm_client import LLMResult, MultiProviderLLMClient, get_llm_c
 
 QueryEmbedFn = Callable[[str], Awaitable[list[float]]]
 
-RAG_SYSTEM_PROMPT = """You are Agent 2 (Catalog & FAQ RAG) for a local service business WhatsApp assistant.
+RAG_SYSTEM_PROMPT = """You are Agent 2 (Catalog & FAQ RAG) for a local business (see `business_type`) WhatsApp assistant.
 Answer the customer's question concisely and warmly in their `detected_language`:
 - "en": clear, polite English
 - "hi": polite Hindi (Devanagari)
@@ -32,8 +32,12 @@ STRICT ZERO-HALLUCINATION RULES:
    - Leave `quoted_prices = []`
    - Set `suggested_next_state = "ESCALATED"`
    - Politely tell the customer you are checking with the business owner/team to confirm the exact detail.
+   A chunk whose source_label starts with "product:" is a catalogue item and IS a valid price source.
 6. PRICE PRIORITY: each chunk has a `source_label`. If a chunk from the business's own rate card or price list (a PDF, image, manual entry or owner message; NOT a website URL) gives a price for the requested service, quote ONLY that price. Never add, compare with, or mention generic price ranges from website/URL chunks (source_label starting with "http" or "www") for the same service; treat those as general reference only. Use a website price only when no own-source chunk covers that service.
-7. If the customer asked about a service or pricing and context IS sufficient, set `should_offer_booking = true` and gently ask if they would like to book an appointment.
+7. If `booking_enabled` is true and the customer asked about a service or pricing and context IS sufficient, set `should_offer_booking = true` and gently ask if they would like to book an appointment.
+8. If `booking_enabled` is false, NEVER offer or mention booking or appointments and always set `should_offer_booking = false`. For products, tell the customer the matching items are shown below your message.
+9. NEVER write or invent URLs, links or addresses; product, link and map cards are attached automatically from the business's own data.
+10. BESTSELLERS: never claim a product is the most popular, famous, best-selling or a favourite unless a retrieved chunk explicitly says so. If the customer asks for the popular/famous/best-selling product and no chunk says so, say honestly that you can't single out one bestseller, briefly name a few real items or categories from `retrieved_chunks`, tell them the items shown below are from the catalogue, and offer to help pick one by budget or occasion. Keep `has_sufficient_context = true` when the catalogue gives you items to show.
 """
 
 
@@ -41,6 +45,8 @@ def enforce_rag_hard_rules(payload: RagInput, output: RagOutput) -> RagOutput:
     """Deterministically strip invalid citations and guard against ungrounded claims."""
     valid_ids = {chunk.chunk_id for chunk in payload.retrieved_chunks}
     filtered_citations = [cid for cid in output.cited_chunk_ids if cid in valid_ids]
+    if not payload.booking_enabled and output.should_offer_booking:
+        output = output.model_copy(update={"should_offer_booking": False})
 
     if not payload.retrieved_chunks or not output.has_sufficient_context:
         return output.model_copy(
@@ -79,9 +85,43 @@ async def retrieve_tenant_chunks(
             source_label=chunk.source_label,
             content=chunk.content,
             similarity=round(similarity, 4),
+            url=(getattr(chunk, "metadata_", None) or {}).get("url"),
         )
         for chunk, similarity in matches
     ]
+
+
+def product_to_chunk(product, similarity: float) -> RetrievedChunk:
+    """Grounding entry for a catalogue product (`kind="product"`, label `product:<name>`)."""
+    price = (
+        f" Price: {product.currency or 'INR'} {float(product.price):g}."
+        if product.price is not None
+        else ""
+    )
+    return RetrievedChunk(
+        chunk_id=product.id,
+        source_label=f"product:{product.name}",
+        content=f"{product.name}.{price} {product.description or ''}".strip(),
+        similarity=round(similarity, 4),
+        url=product.url,
+        kind="product",
+    )
+
+
+async def retrieve_tenant_products(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    query_text: str,
+    top_k: int = 5,
+    query_embed_fn: QueryEmbedFn | None = None,
+):
+    """Top-k active products for the tenant as (Product, similarity), best first."""
+    from app.services.product_extract import search_products
+
+    embedder = query_embed_fn or embed_query
+    query_vec = await embedder(query_text)
+    return await search_products(db, tenant_id=tenant_id, query_embedding=query_vec, top_k=top_k)
 
 
 async def run_rag_agent(

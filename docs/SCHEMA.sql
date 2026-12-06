@@ -317,3 +317,111 @@ ALTER TABLE tenants ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMPTZ;
 -- Owner reports: dedupe markers for the daily digest (9 PM local) and weekly ROI report (Mon 9 AM local).
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS last_digest_on DATE;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS last_roi_report_on DATE;
+
+-- -----------------------------------------------------------------------------
+-- 8. Business types, location, product cards, website crawl
+-- -----------------------------------------------------------------------------
+
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS business_type TEXT NOT NULL DEFAULT 'services';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS booking_enabled BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS products_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS location_enabled BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS website_url TEXT;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS address TEXT;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS latitude DOUBLE PRECISION;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS longitude DOUBLE PRECISION;
+
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_tenants_business_type') THEN
+        ALTER TABLE tenants
+            ADD CONSTRAINT ck_tenants_business_type
+            CHECK (business_type IN ('services', 'ecommerce', 'restaurant', 'retail', 'other'));
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_tenants_geo_pin') THEN
+        ALTER TABLE tenants
+            ADD CONSTRAINT ck_tenants_geo_pin CHECK (
+                (latitude IS NULL AND longitude IS NULL)
+                OR (latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180)
+            );
+    END IF;
+END $$;
+
+-- Cards (product / link / location) attached to a chat message.
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS attachments JSONB NOT NULL DEFAULT '[]'::jsonb;
+
+-- Per-URL lookups when a crawled page is re-scanned or excluded.
+CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_tenant_url
+    ON knowledge_chunks (tenant_id, (metadata->>'url')) WHERE is_active;
+
+CREATE TABLE IF NOT EXISTS products (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    dedup_key       TEXT NOT NULL,
+    name            TEXT NOT NULL,
+    description     TEXT,
+    price           NUMERIC(12, 2),
+    currency        TEXT NOT NULL DEFAULT 'INR',
+    url             TEXT,
+    image_url       TEXT,
+    sku             TEXT,
+    source          TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('crawl', 'csv', 'manual')),
+    source_url      TEXT,
+    embedding       vector(768) NOT NULL,
+    is_active       BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT uq_products_tenant_dedup UNIQUE (tenant_id, dedup_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_products_tenant_active ON products (tenant_id, is_active);
+CREATE INDEX IF NOT EXISTS idx_products_embedding_hnsw
+    ON products USING hnsw (embedding vector_cosine_ops);
+
+CREATE TABLE IF NOT EXISTS crawl_jobs (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    root_url        TEXT NOT NULL,
+    status          TEXT NOT NULL DEFAULT 'running'
+                    CHECK (status IN ('running', 'done', 'failed', 'cancelled')),
+    page_limit      INTEGER NOT NULL DEFAULT 10,
+    pages_found     INTEGER NOT NULL DEFAULT 0,
+    pages_done      INTEGER NOT NULL DEFAULT 0,
+    pages_failed    INTEGER NOT NULL DEFAULT 0,
+    sitemap_checked BOOLEAN NOT NULL DEFAULT FALSE,
+    error           TEXT,
+    started_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    finished_at     TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE crawl_jobs ADD COLUMN IF NOT EXISTS products_available INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE crawl_jobs ADD COLUMN IF NOT EXISTS products_planned INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_crawl_jobs_tenant_started ON crawl_jobs (tenant_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_crawl_jobs_status ON crawl_jobs (status);
+
+CREATE TABLE IF NOT EXISTS crawl_pages (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    job_id          UUID NOT NULL REFERENCES crawl_jobs(id) ON DELETE CASCADE,
+    url             TEXT NOT NULL,
+    title           TEXT,
+    depth           INTEGER NOT NULL DEFAULT 0,
+    priority        INTEGER NOT NULL DEFAULT 0,
+    status          TEXT NOT NULL DEFAULT 'queued'
+                    CHECK (status IN ('queued', 'fetching', 'done', 'failed', 'skipped', 'excluded')),
+    content_hash    TEXT,
+    chunks_count    INTEGER NOT NULL DEFAULT 0,
+    products_count  INTEGER NOT NULL DEFAULT 0,
+    error           TEXT,
+    claimed_at      TIMESTAMPTZ,
+    fetched_at      TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT uq_crawl_pages_tenant_url UNIQUE (tenant_id, url)
+);
+
+CREATE INDEX IF NOT EXISTS idx_crawl_pages_job_status ON crawl_pages (job_id, status);
+CREATE INDEX IF NOT EXISTS idx_crawl_pages_tenant ON crawl_pages (tenant_id);

@@ -13,7 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.booking_agent import run_booking_agent
 from app.agents.critic_agent import enforce_critic_hard_rules, run_critic_agent
-from app.agents.rag_agent import retrieve_tenant_chunks, run_rag_agent
+from app.agents.rag_agent import (
+    product_to_chunk,
+    retrieve_tenant_chunks,
+    retrieve_tenant_products,
+    run_rag_agent,
+)
 from app.agents.router_agent import run_router_agent
 from app.agents.schemas import (
     BookingInput,
@@ -51,6 +56,8 @@ from app.services.gcal import (
     resolve_service_duration,
 )
 from app.services import answer_cache
+from app.services.attachments import build_attachments
+from app.services.business_profile import booking_on, location_point, products_on
 from app.services.llm_client import MultiProviderLLMClient
 from app.services.usage import usage_context
 
@@ -67,10 +74,10 @@ ESCALATION_HANDOVER_REPLIES: dict[LanguageCode, str] = {
 OFFTOPIC_REASON_PREFIX = "off_topic:"
 
 OFFTOPIC_HANDOVER_REPLIES: dict[LanguageCode, str] = {
-    "en": "I can only help with questions about our services and bookings. For anything else, please contact {owner} directly.",
-    "hi": "मैं केवल हमारी सेवाओं और बुकिंग से जुड़े सवालों में मदद कर सकता हूँ। बाकी किसी भी बात के लिए कृपया {owner} से सीधे संपर्क करें।",
-    "mr": "मी फक्त आमच्या सेवा आणि बुकिंगबद्दलच्या प्रश्नांमध्ये मदत करू शकतो. इतर कोणत्याही गोष्टीसाठी कृपया {owner} यांच्याशी थेट संपर्क साधा.",
-    "hinglish": "Main sirf hamari services aur booking ke sawalon mein madad kar sakta hoon. Baaki kisi bhi baat ke liye kripya {owner} se seedhe contact karein.",
+    "en": "I can only help with questions about our business. For anything else, please contact {owner} directly.",
+    "hi": "मैं केवल हमारे बिज़नेस से जुड़े सवालों में मदद कर सकता हूँ। बाकी किसी भी बात के लिए कृपया {owner} से सीधे संपर्क करें।",
+    "mr": "मी फक्त आमच्या व्यवसायाबद्दलच्या प्रश्नांमध्ये मदत करू शकतो. इतर कोणत्याही गोष्टीसाठी कृपया {owner} यांच्याशी थेट संपर्क साधा.",
+    "hinglish": "Main sirf hamare business ke sawalon mein madad kar sakta hoon. Baaki kisi bhi baat ke liye kripya {owner} se seedhe contact karein.",
 }
 
 
@@ -124,6 +131,7 @@ class OrchestratorResult:
     outbound_message: Message | None = None
     appointment: Appointment | None = None
     needs_contact: bool = False
+    attachments: list = field(default_factory=list)
     retries_used: int = 0
     token_usage: dict[str, int] = field(default_factory=dict)
 
@@ -179,6 +187,15 @@ async def _default_chunk_retriever(
     return await retrieve_tenant_chunks(db, tenant_id=tenant_id, query_text=query_text, top_k=5)
 
 
+ProductRetrieverFn = Callable[[AsyncSession, uuid.UUID, str], Awaitable[list]]
+
+
+async def _default_product_retriever(
+    db: AsyncSession, tenant_id: uuid.UUID, query_text: str
+) -> list:
+    return await retrieve_tenant_products(db, tenant_id=tenant_id, query_text=query_text, top_k=4)
+
+
 async def process_inbound_message(db: AsyncSession, **kwargs):
     """Attribute usage to tenant/lead and honour founder suspension, then run the turn."""
     tenant: Tenant = kwargs["tenant"]
@@ -204,6 +221,7 @@ async def _process_inbound_message_impl(
     llm_client: MultiProviderLLMClient | None = None,
     gcal_service: GoogleCalendarService | None = None,
     chunk_retriever: ChunkRetrieverFn | None = None,
+    product_retriever: ProductRetrieverFn | None = None,
     escalation_hook: EscalationHookFn | None = None,
 ) -> OrchestratorResult:
     """Run deterministic turn lifecycle: Billing -> Pause -> Agent 1 -> Agent 2/3 -> Agent 5."""
@@ -251,7 +269,17 @@ async def _process_inbound_message_impl(
     # 3. Agent 1: Intake & Language Router. Retrieval on the raw message runs concurrently
     # (the router only calls the LLM, so the DB session is free for the retrieval query).
     retriever = chunk_retriever or _default_chunk_retriever
-    retrieval_task = asyncio.create_task(retriever(db, tenant.id, message_text))
+    booking = booking_on(tenant)
+    with_products = products_on(tenant)
+    prod_retriever = product_retriever or _default_product_retriever
+
+    async def _retrieve(query: str):
+        # Sequential on one session: chunks first, then products (query embedding is cached).
+        chunks = await retriever(db, tenant.id, query)
+        prods = await prod_retriever(db, tenant.id, query) if with_products else []
+        return chunks, prods
+
+    retrieval_task = asyncio.create_task(_retrieve(message_text))
     try:
         router_res = await run_router_agent(
             RouterInput(
@@ -261,6 +289,8 @@ async def _process_inbound_message_impl(
                 business_name=tenant.business_name,
                 message_text=message_text,
                 recent_history=history,
+                booking_enabled=booking,
+                business_type=getattr(tenant, "business_type", None) or "services",
             ),
             llm_client=llm_client,
         )
@@ -333,7 +363,7 @@ async def _process_inbound_message_impl(
         )
 
     # 4. Tenant-scoped RAG chunk retrieval
-    retrieved_chunks = await retrieval_task
+    retrieved_chunks, product_rows = await retrieval_task
     extracted = (router_out.extracted_service or "").strip()
     top_sim = max((c.similarity for c in retrieved_chunks), default=0.0)
     if top_sim < 0.6 and extracted and extracted.lower() != message_text.strip().lower():
@@ -341,6 +371,24 @@ async def _process_inbound_message_impl(
         extra = await retriever(db, tenant.id, extracted)
         merged = {c.chunk_id: c for c in [*retrieved_chunks, *extra]}
         retrieved_chunks = sorted(merged.values(), key=lambda c: c.similarity, reverse=True)[:6]
+    if product_rows:
+        retrieved_chunks = [
+            *retrieved_chunks,
+            *(product_to_chunk(p, sim) for p, sim in product_rows),
+        ]
+    pin = location_point(tenant)
+    if router_out.asks_location and pin:
+        address = getattr(tenant, "address", None) or f"{pin[0]:.5f}, {pin[1]:.5f}"
+        retrieved_chunks = [
+            *retrieved_chunks,
+            RetrievedChunk(
+                chunk_id=uuid.uuid5(tenant.id, "profile-address"),
+                source_label="profile:address",
+                content=f"Business address: {address}",
+                similarity=1.0,
+                kind="profile",
+            ),
+        ]
     grounding_chunks = [
         GroundingChunk(chunk_id=c.chunk_id, content=c.content) for c in retrieved_chunks
     ]
@@ -349,7 +397,7 @@ async def _process_inbound_message_impl(
     available_slots: list[TimeSlot] = []
     proposed_slots = _parse_proposed_slots(lead.proposed_slots)
     cal_svc = gcal_service or GoogleCalendarService()
-    if router_out.target_agent == "3_booking":
+    if router_out.target_agent == "3_booking" and booking:
         duration = resolve_service_duration(
             tenant, router_out.extracted_service or lead.interested_service
         )
@@ -383,7 +431,11 @@ async def _process_inbound_message_impl(
         and retrieved_chunks
     ):
         cache_key = answer_cache.make_key(
-            tenant.id, router_out.detected_language, message_text, retrieved_chunks
+            tenant.id,
+            router_out.detected_language,
+            message_text,
+            retrieved_chunks,
+            variant=f"b{int(booking)}",
         )
         cached_rag = answer_cache.get(cache_key)
     served_from_cache = False
@@ -406,6 +458,8 @@ async def _process_inbound_message_impl(
                         query_text=message_text,
                         retrieved_chunks=retrieved_chunks,
                         recent_history=history,
+                        booking_enabled=booking,
+                        business_type=getattr(tenant, "business_type", None) or "services",
                     ),
                     critic_feedback=critic_feedback,
                     llm_client=llm_client,
@@ -558,6 +612,22 @@ async def _process_inbound_message_impl(
                         ),
                     )
 
+            real_chunk_ids = {c.chunk_id for c in retrieved_chunks if c.kind == "chunk"}
+            cited_ids = [cid for cid in cited_ids if cid in real_chunk_ids]
+            cards: list = []
+            if source_agent == "2_rag":
+                cited_urls = [
+                    (c.url, c.source_label)
+                    for c in retrieved_chunks
+                    if c.kind == "chunk" and c.url and c.chunk_id in set(cited_ids)
+                ]
+                cards = build_attachments(
+                    tenant=tenant,
+                    products=product_rows,
+                    cited_urls=cited_urls,
+                    asks_product=router_out.asks_product,
+                    asks_location=router_out.asks_location,
+                )
             msg = _record_outbound_message(
                 db,
                 tenant=tenant,
@@ -567,6 +637,7 @@ async def _process_inbound_message_impl(
                 cited_chunk_ids=cited_ids,
                 critic_verdict="approved",
                 token_usage=total_usage,
+                attachments=cards,
             )
             lead.last_outbound_msg_at = now
             await db.flush()
@@ -585,6 +656,7 @@ async def _process_inbound_message_impl(
                 router_output=router_out,
                 critic_output=last_critic,
                 outbound_message=msg,
+                attachments=cards,
                 appointment=appointment,
                 needs_contact=bool(
                     source_agent == "3_booking" and booking_out is not None and booking_out.needs_contact
@@ -645,6 +717,7 @@ def _record_outbound_message(
     cited_chunk_ids: list[uuid.UUID],
     critic_verdict: Literal["approved", "rejected", "skipped"],
     token_usage: dict[str, int],
+    attachments: list | None = None,
 ) -> Message:
     direction = (
         MessageDirection.DRAFT
@@ -661,6 +734,7 @@ def _record_outbound_message(
         cited_chunk_ids=cited_chunk_ids,
         critic_verdict=critic_verdict,
         token_usage=token_usage,
+        attachments=[a.model_dump(mode="json") for a in attachments or []],
     )
     db.add(msg)
     return msg

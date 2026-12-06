@@ -26,7 +26,13 @@ from app.core.config import Settings, get_settings
 from app.core.db import get_db
 from app.core.models import AutomationMode, KnowledgeChunk, PlanStatus, Tenant
 from app.core.security import encrypt_token
-from app.services.billing import GCAL_PRO_MESSAGE
+from app.services.billing import GCAL_PRO_MESSAGE, crawl_page_limit_for
+from app.services.business_profile import (
+    BUSINESS_TYPES,
+    apply_type_defaults,
+    normalize_business_type,
+)
+from app.services.geocode import geocode_address
 from app.services.gcal import DEFAULT_WORKING_HOURS, GOOGLE_TOKEN_URL, tenant_capacity
 from app.services.ingestion import (
     EmbedFn,
@@ -36,6 +42,7 @@ from app.services.ingestion import (
     ingest_url,
     update_chunk_content,
 )
+from app.services.safe_fetch import UnsafeUrlError, validate_public_url
 from app.services.whatsapp_v4 import WhatsAppAPIError, WhatsAppCloudClient
 
 router = APIRouter(prefix="/api/onboarding", tags=["onboarding"])
@@ -48,6 +55,7 @@ ALLOWED_UPLOAD_MIMES = frozenset(
 )
 
 GCalCodeExchangeFn = Callable[[str, Settings], Awaitable[dict[str, Any]]]
+GeocodeFn = Callable[[str], Awaitable[tuple[float, float] | None]]
 
 
 # ---------------------------------------------------------------------------
@@ -87,6 +95,10 @@ def get_gcal_code_exchange_fn() -> GCalCodeExchangeFn:
     return _default_exchange_gcal_code
 
 
+def get_geocode_fn() -> GeocodeFn:
+    return geocode_address
+
+
 # ---------------------------------------------------------------------------
 # Schemas
 # ---------------------------------------------------------------------------
@@ -104,6 +116,7 @@ class TenantCreateRequest(BaseModel):
     )
     service_intake_rules: list[ServiceIntakeRule] = Field(default_factory=list, max_length=25)
     plan_tier: str = Field(default="starter", max_length=32)
+    business_type: str = Field(default="services", max_length=32)
 
 
 class TenantResponse(BaseModel):
@@ -134,6 +147,33 @@ class TenantResponse(BaseModel):
     trial_ends_at: datetime | None = None
     created_at: datetime | None = None
     impersonated_by: str | None = None
+    business_type: str = "services"
+    booking_enabled: bool = True
+    products_enabled: bool = False
+    location_enabled: bool = True
+    website_url: str | None = None
+    address: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    crawl_page_limit: int = 50
+
+
+class ProfileUpdateRequest(BaseModel):
+    business_name: str | None = Field(default=None, min_length=2, max_length=160)
+    business_category: str | None = Field(default=None, min_length=1, max_length=64)
+    business_type: str | None = Field(default=None, max_length=32)
+    booking_enabled: bool | None = None
+    products_enabled: bool | None = None
+    location_enabled: bool | None = None
+    website_url: str | None = Field(default=None, max_length=500)
+    address: str | None = Field(default=None, max_length=300)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+
+
+class ProfileUpdateResponse(BaseModel):
+    tenant: TenantResponse
+    geocode_status: str  # ok | not_found | skipped | pin
 
 
 class ServiceIntakeRulesUpdateRequest(BaseModel):
@@ -305,6 +345,15 @@ def serialize_tenant(tenant: Tenant) -> TenantResponse:
         plan_status=tenant.plan_status,
         trial_ends_at=tenant.trial_ends_at,
         created_at=tenant.created_at,
+        business_type=normalize_business_type(getattr(tenant, "business_type", None)),
+        booking_enabled=getattr(tenant, "booking_enabled", None) is not False,
+        products_enabled=getattr(tenant, "products_enabled", None) is True,
+        location_enabled=getattr(tenant, "location_enabled", None) is not False,
+        website_url=getattr(tenant, "website_url", None),
+        address=getattr(tenant, "address", None),
+        latitude=getattr(tenant, "latitude", None),
+        longitude=getattr(tenant, "longitude", None),
+        crawl_page_limit=crawl_page_limit_for(tenant),
     )
 
 
@@ -366,6 +415,7 @@ async def create_tenant(
         created_at=now,
         updated_at=now,
     )
+    apply_type_defaults(tenant, payload.business_type)
     db.add(tenant)
     await db.commit()
     await db.refresh(tenant)
@@ -390,6 +440,101 @@ async def list_tenants(
         return [serialize_tenant(t) for t in result.scalars().all()]
     result = await db.execute(select(Tenant).order_by(Tenant.created_at.desc()))
     return [serialize_tenant(t) for t in result.scalars().all()]
+
+
+@router.patch("/tenants/{tenant_id}/profile", response_model=ProfileUpdateResponse)
+async def update_tenant_profile(
+    tenant_id: uuid.UUID,
+    payload: ProfileUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+    geocode_fn: GeocodeFn = Depends(get_geocode_fn),
+    _auth: AuthClaims | None = Depends(require_tenant_owner),
+) -> ProfileUpdateResponse:
+    """Apply only the fields that were sent. Geocoding happens here, never on the reply path."""
+    tenant = await _get_tenant_or_404(db, tenant_id)
+    sent = payload.model_fields_set
+
+    if ("latitude" in sent) != ("longitude" in sent) or (
+        "latitude" in sent and (payload.latitude is None) != (payload.longitude is None)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="latitude and longitude must be sent together.",
+        )
+
+    if "business_name" in sent and payload.business_name is not None:
+        tenant.business_name = payload.business_name.strip()
+    if "business_category" in sent and payload.business_category is not None:
+        category = payload.business_category.strip()
+        if not category:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="business_category cannot be empty.",
+            )
+        tenant.business_category = category
+
+    toggles_sent = {"booking_enabled", "products_enabled", "location_enabled"} & sent
+    if "business_type" in sent and payload.business_type is not None:
+        bt = payload.business_type.strip().lower()
+        if bt not in BUSINESS_TYPES:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"business_type must be one of: {', '.join(BUSINESS_TYPES)}.",
+            )
+        if bt != tenant.business_type and not toggles_sent:
+            apply_type_defaults(tenant, bt)
+        else:
+            tenant.business_type = bt
+    for field in ("booking_enabled", "products_enabled", "location_enabled"):
+        value = getattr(payload, field)
+        if field in sent and value is not None:
+            setattr(tenant, field, value)
+
+    if "website_url" in sent:
+        raw = (payload.website_url or "").strip()
+        if raw:
+            try:
+                tenant.website_url = await validate_public_url(raw)
+            except UnsafeUrlError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+                ) from exc
+        else:
+            tenant.website_url = None
+
+    geocode_status = "skipped"
+    if "latitude" in sent and payload.latitude is not None:
+        tenant.latitude = payload.latitude
+        tenant.longitude = payload.longitude
+        geocode_status = "pin"
+        if "address" in sent:
+            tenant.address = (payload.address or "").strip() or None
+    elif "latitude" in sent:
+        tenant.latitude = None
+        tenant.longitude = None
+        if "address" in sent:
+            tenant.address = (payload.address or "").strip() or None
+    elif "address" in sent:
+        new_address = (payload.address or "").strip() or None
+        if new_address != tenant.address:
+            tenant.address = new_address
+            if new_address is None:
+                tenant.latitude = None
+                tenant.longitude = None
+            else:
+                point = await geocode_fn(new_address)
+                if point is not None:
+                    tenant.latitude, tenant.longitude = point
+                    geocode_status = "ok"
+                else:
+                    tenant.latitude = None
+                    tenant.longitude = None
+                    geocode_status = "not_found"
+
+    tenant.updated_at = datetime.now(UTC)
+    await db.commit()
+    await db.refresh(tenant)
+    return ProfileUpdateResponse(tenant=serialize_tenant(tenant), geocode_status=geocode_status)
 
 
 @router.get("/tenants/{tenant_id}", response_model=TenantResponse)
@@ -511,6 +656,7 @@ async def ingest_tenant_url(
             detail="URL must start with http:// or https://.",
         )
     try:
+        await validate_public_url(payload.url)
         rows = await ingest_url(
             db,
             tenant_id=tenant_id,
@@ -518,6 +664,8 @@ async def ingest_tenant_url(
             source_label=payload.source_label,
             embed_fn=embed_fn,
         )
+    except UnsafeUrlError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except httpx.HTTPError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -677,9 +825,9 @@ async def replace_tenant_knowledge(
     embed_fn: EmbedFn | None = Depends(get_embed_fn),
     _auth: AuthClaims | None = Depends(require_tenant_owner),
 ) -> KnowledgeReplaceResponse:
-    """Deactivate the whole rate card and ingest the new one in a single commit."""
+    """Replace the rate card (website chunks are kept) in a single commit."""
     await _get_tenant_or_404(db, tenant_id)
-    deactivated = await deactivate_tenant_chunks(db, tenant_id)
+    deactivated = await deactivate_tenant_chunks(db, tenant_id, keep_source_types=("url",))
     try:
         rows = await ingest_text(
             db,

@@ -45,8 +45,10 @@ function formatCategoryLabel(category?: string): string {
       return "Wellness Spa";
     case "consultant":
       return "Consultation Desk";
-    default:
-      return "Reception Desk";
+    default: {
+      const own = (category ?? "").trim();
+      return own ? own.replace(/\b\w/g, (c) => c.toUpperCase()) : "Reception Desk";
+    }
   }
 }
 

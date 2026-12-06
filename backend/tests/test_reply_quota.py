@@ -19,7 +19,7 @@ from tests.test_critic import _FakeAsyncSession, _make_lead, _make_tenant, _Queu
 
 
 def test_tier_limits_and_legacy_pro_maps_to_growth() -> None:
-    assert TIER_REPLY_LIMITS == {"starter": 1500, "growth": 5000, "business": 12000}
+    assert TIER_REPLY_LIMITS == {"starter": 5000, "growth": 12000, "business": 30000}
     assert normalize_tier("pro") == "growth"
     assert normalize_tier("PRO") == "growth"
     assert normalize_tier("starter") == "starter"
@@ -27,14 +27,14 @@ def test_tier_limits_and_legacy_pro_maps_to_growth() -> None:
 
 def test_addon_adds_to_limit_only_in_credited_month() -> None:
     t = SimpleNamespace(plan_tier="starter", addon_replies=0, addon_month=None)
-    assert reply_limit_for(t) == 1500
+    assert reply_limit_for(t) == 5000
     credit_addon_replies(t, packs=2)
     assert t.addon_replies == 2 * ADDON_PACK["replies"]
-    assert reply_limit_for(t) == 1500 + 2 * ADDON_PACK["replies"]
+    assert reply_limit_for(t) == 5000 + 2 * ADDON_PACK["replies"]
     credit_addon_replies(t)  # stacks within the same month
     assert t.addon_replies == 3 * ADDON_PACK["replies"]
     t.addon_month = "2000-01"  # expired
-    assert reply_limit_for(t) == 1500
+    assert reply_limit_for(t) == 5000
     assert current_month_key() != "2000-01"
 
 

@@ -1,5 +1,8 @@
 "use client";
 
+import { safeUrl } from "@/lib/safeUrl";
+import { Linkify } from "@/components/chat/Linkify";
+import { AttachmentCards } from "@/components/chat/AttachmentCards";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
@@ -14,12 +17,18 @@ import { formatClock, formatSlotLabel, initials } from "@/components/chat/chatUt
 import { TypingIndicator } from "@/components/chat/TypingIndicator";
 import { usePolling } from "@/components/chat/usePolling";
 
-const STARTER_PROMPTS = [
-  "What are your services and prices?",
-  "I want to book an appointment",
-  "What are your working hours?",
-  "Where are you located?",
-];
+function starterPrompts(b: {
+  booking_enabled?: boolean;
+  products_enabled?: boolean;
+  location?: unknown;
+}): string[] {
+  const out: string[] = [];
+  out.push(b.products_enabled ? "What products do you have?" : "What are your services and prices?");
+  if (b.booking_enabled !== false) out.push("I want to book an appointment");
+  out.push("What are your working hours?");
+  if (b.location) out.push("Where are you located?");
+  return out;
+}
 
 /** Mirrors backend app/core/phone.normalize_phone closely enough for instant feedback. */
 export function isValidMobile(raw: string): boolean {
@@ -257,11 +266,21 @@ export function PublicChatView({
                 <span className="h-1.5 w-1.5 rounded-full bg-[#2D6A4F]" />
                 <span className="capitalize">{business.business_category}</span>
                 <span>·</span>
-                <span>Instant prices &amp; booking</span>
+                <span>{business.booking_enabled === false ? "Instant answers & prices" : "Instant prices & booking"}</span>
               </p>
             </div>
           </div>
 
+          {safeUrl(business.website_url) && (
+            <a
+              href={safeUrl(business.website_url)!}
+              target="_blank"
+              rel="noopener noreferrer nofollow"
+              className="mr-2 shrink-0 text-xs text-[#1B4332] underline underline-offset-2"
+            >
+              Website
+            </a>
+          )}
           {embedded && (
             <button
               type="button"
@@ -345,7 +364,8 @@ export function PublicChatView({
                         : "rounded-bl-sm border border-[var(--border-warm)] bg-white text-[var(--ink-primary)] shadow-2xs"
                   }`}
                 >
-                  {msg.content}
+                  <Linkify text={msg.content} />
+                  <AttachmentCards attachments={msg.attachments} />
                 </div>
                 <span className="mt-0.5 px-1 text-[10px] text-[var(--ink-secondary)]/70">
                   {msg.id.startsWith("temp-") ? "Sending…" : formatClock(msg.created_at)}
@@ -414,7 +434,7 @@ export function PublicChatView({
           })}
 
           {sending && (
-            <TypingIndicator label="Checking rate card & availability…" />
+            <TypingIndicator label="Checking…" />
           )}
 
           <div ref={bottomRef} />
@@ -487,7 +507,7 @@ export function PublicChatView({
         {/* Starter Prompts (shown before first message) */}
         {messages.length === 0 && (
           <div className="flex flex-wrap gap-1.5 border-t border-[#EFEAE2] bg-white px-4 py-2.5">
-            {STARTER_PROMPTS.map((prompt) => (
+            {starterPrompts(business).map((prompt) => (
               <button
                 key={prompt}
                 type="button"
@@ -521,7 +541,7 @@ export function PublicChatView({
               type="text"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
-              placeholder="Ask a price, timing, or book a slot…"
+              placeholder={business.booking_enabled === false ? "Ask a price, product, or timing…" : "Ask a price, timing, or book a slot…"}
               disabled={sending}
               className="flex-1 rounded-full border border-[#E2D9CE] bg-[#FCFBF9] px-4 py-2.5 text-[13px] text-[#1F1C18] placeholder-[#9A9186] focus:border-[#1B4332] focus:bg-white focus:outline-none"
             />

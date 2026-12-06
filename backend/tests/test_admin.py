@@ -131,8 +131,8 @@ def test_admin_overview_aggregates_mrr_conversations_and_tokens() -> None:
     assert body["trial_tenants"] == 1
     assert body["total_monthly_conversations"] == 2
     assert body["total_monthly_tokens"] == 2000
-    # Razorpay Growth (2499 INR) + Dodo Starter (19 USD * 84 = 1596 INR) = 4095 INR
-    assert body["total_mrr_inr"] == 4095.0
+    # Razorpay Growth (4999 INR) + Dodo Starter (49 USD * 84 = 4116 INR) = 9115 INR
+    assert body["total_mrr_inr"] == 9115.0
     assert body["total_mrr_usd"] > 40.0
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -28,7 +29,8 @@ from app.core.models import (
     Tenant,
 )
 from app.core.security import decrypt_token
-from app.services.billing import followup_limit_for, followups_used_this_month
+from app.services.business_profile import booking_on
+from app.services.crawler import run_crawl_batch
 from app.services.llm_client import MultiProviderLLMClient, get_llm_client
 from app.services.owner_reports import run_owner_reports_batch
 from app.services.reminders import run_reminder_batch
@@ -40,6 +42,10 @@ router = APIRouter(prefix="/api/cron", tags=["cron"])
 
 def get_cron_whatsapp_client() -> WhatsAppCloudClient:
     return WhatsAppCloudClient()
+
+
+def get_cron_crawl_runner() -> Callable[[], Awaitable[dict[str, int]]]:
+    return run_crawl_batch
 
 
 def get_cron_llm_client() -> MultiProviderLLMClient:
@@ -81,26 +87,12 @@ async def run_chaser_batch(
     sent_count = 0
     skipped_count = 0
     cold_count = 0
-    limited_count = 0
-    used_this_month: dict[uuid.UUID, int] = {}
 
     for lead, tenant in rows:
         next_step = evaluate_chaser_eligibility(tenant, lead, now_utc=now)
         if next_step is None:
             skipped_count += 1
             continue
-
-        # Starter plans get a monthly follow-up allowance; the lead stays queued until it resets.
-        limit = followup_limit_for(tenant)
-        if limit is not None:
-            if tenant.id not in used_this_month:
-                used_this_month[tenant.id] = await followups_used_this_month(
-                    db, tenant.id, now
-                )
-            if used_this_month[tenant.id] >= limit:
-                limited_count += 1
-                skipped_count += 1
-                continue
 
         last_msg_stmt = (
             select(Message.content)
@@ -123,6 +115,7 @@ async def run_chaser_batch(
                 chaser_step=next_step,
                 interested_service=lead.interested_service,
                 last_assistant_message=last_assistant,
+                booking_enabled=booking_on(tenant),
             ),
             current_state=lead.state,
             llm_client=llm_client,
@@ -167,8 +160,6 @@ async def run_chaser_batch(
             )
         )
         sent_count += 1
-        if tenant.id in used_this_month:
-            used_this_month[tenant.id] += 1
 
     await db.commit()
     return {
@@ -177,7 +168,6 @@ async def run_chaser_batch(
         "sent": sent_count,
         "skipped": skipped_count,
         "marked_cold": cold_count,
-        "limit_reached": limited_count,
     }
 
 
@@ -209,3 +199,11 @@ async def trigger_chaser_cron(
 ) -> dict[str, Any]:
     """Scheduled endpoint to run Agent 4 Autonomous Chaser across active tenants."""
     return await run_chaser_batch(db, llm_client=llm_client, wa_client=wa_client)
+
+
+@router.post("/crawl", dependencies=[Depends(_verify_cron_secret)])
+async def trigger_crawl_cron(
+    runner: Callable[[], Awaitable[dict[str, int]]] = Depends(get_cron_crawl_runner),
+) -> dict[str, Any]:
+    """Advance running website scans (resumes work lost to restarts). Returns within ~45s."""
+    return {"status": "ok", **(await runner())}

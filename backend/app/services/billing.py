@@ -10,31 +10,34 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.models import Message, PlanStatus, Tenant
+from app.core.models import PlanStatus, Tenant
 from app.core.state_machine import is_billing_active
 
 BillingProvider = Literal["razorpay", "dodo"]
 
 # Monthly AI-reply allowance per tier (an "AI reply" = one outbound message written by the agents).
 # Mirrored by hand in web/src/lib/plans.ts - keep both in sync in the same commit.
-TIER_REPLY_LIMITS: dict[str, int] = {"starter": 1500, "growth": 5000, "business": 12000}
+TIER_REPLY_LIMITS: dict[str, int] = {"starter": 5000, "growth": 12000, "business": 30000}
+
+# Website-sync page cap per tier (pages the crawler may scan and learn from).
+CRAWL_PAGE_LIMITS: dict[str, int] = {"starter": 50, "growth": 200, "business": 1000}
 
 # Optional extra replies, valid until the end of the current UTC month (no rollover).
 ADDON_PACK: dict[str, int] = {"replies": 1000, "inr": 299, "usd": 5}
 
 _TIER_PRICES: dict[str, dict[str, int]] = {
-    "starter": {"INR": 999, "USD": 19},
-    "growth": {"INR": 2499, "USD": 49},
-    "business": {"INR": 4999, "USD": 99},
+    "starter": {"INR": 2499, "USD": 49},
+    "growth": {"INR": 4999, "USD": 99},
+    "business": {"INR": 9999, "USD": 199},
 }
 _TIER_LABELS = {"starter": "Starter", "growth": "Growth", "business": "Business"}
 _TIER_BLURBS = {
-    "starter": "website chat, booking link & QR, 50 follow-ups/mo.",
-    "growth": "website chat, booking link & QR, unlimited follow-ups, weekly owner report.",
-    "business": "everything in Growth for high-volume businesses.",
+    "starter": "website chat, booking link & QR, unlimited follow-ups, website sync up to 50 pages.",
+    "growth": "everything in Starter, weekly owner report, website sync up to 200 pages.",
+    "business": "everything in Growth for high-volume businesses, website sync up to 1000 pages.",
 }
 
 
@@ -74,9 +77,6 @@ PLAN_CATALOG: dict[str, list[dict[str, Any]]] = {
 # Features that need Growth or above. Single source of truth (web mirrors it in lib/plans.ts).
 PRO_FEATURES: frozenset[str] = frozenset({"owner_reports"})
 
-# Starter gets a taste of automatic follow-ups; higher tiers are unlimited.
-STARTER_FOLLOWUP_LIMIT = 50
-
 GCAL_PRO_MESSAGE = "Google Calendar sync is coming soon."
 
 
@@ -87,11 +87,32 @@ def tenant_has_feature(tenant: Tenant, feature: str) -> bool:
     return True
 
 
-def followup_limit_for(tenant: Tenant) -> int | None:
-    """Monthly automatic follow-up allowance; None means unlimited."""
-    if normalize_tier(tenant.plan_tier) != "starter":
-        return None
-    return STARTER_FOLLOWUP_LIMIT
+def crawl_page_limit_for(tenant: Tenant) -> int:
+    """Pages the website crawler may scan for this tenant's plan."""
+    return CRAWL_PAGE_LIMITS[normalize_tier(tenant.plan_tier)]
+
+
+def next_tier_info(tenant: Tenant) -> dict[str, Any]:
+    """Current tier and the next paid tier with its crawl cap (for the website-scan upgrade nudge)."""
+    tiers = list(CRAWL_PAGE_LIMITS)
+    tier = normalize_tier(tenant.plan_tier)
+    i = tiers.index(tier)
+    nxt = tiers[i + 1] if i + 1 < len(tiers) else None
+    return {
+        "plan_tier": tier,
+        "next_tier": nxt,
+        "next_tier_label": _TIER_LABELS[nxt] if nxt else None,
+        "next_tier_page_limit": CRAWL_PAGE_LIMITS[nxt] if nxt else None,
+    }
+
+
+def price_hint(provider: BillingProvider) -> str:
+    """One-line price summary for the checkout hint (derived from the catalog, never hard-coded)."""
+    if provider == "razorpay":
+        prices = " / ".join(f"₹{_TIER_PRICES[t]['INR']:,}" for t in TIER_REPLY_LIMITS)
+        return f"Razorpay ₹1 UPI AutoPay mandate ready (7-day trial -> {prices} per month)."
+    prices = " / ".join(f"${_TIER_PRICES[t]['USD']}" for t in TIER_REPLY_LIMITS)
+    return f"Dodo Payments Global MoR subscription ready (7-day trial -> {prices} per month)."
 
 
 def current_month_key(now: datetime | None = None) -> str:
@@ -114,20 +135,6 @@ def credit_addon_replies(tenant: Tenant, packs: int = 1, now: datetime | None = 
     tenant.addon_replies = existing + ADDON_PACK["replies"] * max(1, packs)
     tenant.addon_month = month
     return tenant.addon_replies
-
-
-async def followups_used_this_month(
-    db: AsyncSession, tenant_id: uuid.UUID, now: datetime | None = None
-) -> int:
-    """Automatic chaser follow-ups sent by this tenant since the 1st of the current UTC month."""
-    current = (now or datetime.now(UTC)).astimezone(UTC)
-    month_start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    count_stmt = select(func.count()).select_from(Message).where(
-        Message.tenant_id == tenant_id,
-        Message.agent_name == "4_chaser",
-        Message.created_at >= month_start,
-    )
-    return int((await db.execute(count_stmt)).scalar_one() or 0)
 
 
 RAZORPAY_EVENT_STATUS_MAP: dict[str, PlanStatus] = {

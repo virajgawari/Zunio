@@ -45,6 +45,8 @@ class RouterInput(BaseModel):
     business_name: str
     message_text: str
     recent_history: list[ChatTurn] = Field(default_factory=list)
+    booking_enabled: bool = True
+    business_type: str = "services"
 
 
 class RouterOutput(BaseModel):
@@ -57,6 +59,8 @@ class RouterOutput(BaseModel):
     extracted_date_time_text: str | None = None
     target_agent: TargetAgent
     engagement_quality: EngagementQuality = "genuine"
+    asks_location: bool = False
+    asks_product: bool = False
 
 
 # -----------------------------------------------------------------------------
@@ -69,6 +73,23 @@ class RetrievedChunk(BaseModel):
     source_label: str
     content: str
     similarity: float
+    url: str | None = None
+    kind: Literal["chunk", "product", "profile"] = "chunk"
+
+
+class ChatAttachment(BaseModel):
+    """A card shown under an assistant reply. Built from database rows only, never model text."""
+
+    type: Literal["product", "link", "location"]
+    title: str = ""
+    url: str | None = None
+    image_url: str | None = None
+    description: str | None = None
+    price: float | None = None
+    currency: str | None = None
+    address: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
 
 
 class QuotedPrice(BaseModel):
@@ -84,6 +105,8 @@ class RagInput(BaseModel):
     query_text: str
     retrieved_chunks: list[RetrievedChunk] = Field(default_factory=list)
     recent_history: list[ChatTurn] = Field(default_factory=list)
+    booking_enabled: bool = True
+    business_type: str = "services"
 
 
 class RagOutput(BaseModel):
@@ -162,6 +185,7 @@ class ChaserInput(BaseModel):
     chaser_step: int = Field(ge=1, le=3)
     interested_service: str | None = None
     last_assistant_message: str
+    booking_enabled: bool = True
 
 
 class ChaserOutput(BaseModel):

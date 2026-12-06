@@ -209,41 +209,23 @@ async def test_run_chaser_batch_sends_eligible_and_skips_quiet_or_ineligible() -
     assert any(isinstance(x, Message) and x.agent_name == "4_chaser" for x in db.added)
 
 
-async def _run_with_used(plan_tier: str, used: int) -> tuple[dict[str, Any], Lead]:
+@pytest.mark.asyncio
+@pytest.mark.parametrize("plan_tier", ["starter", "growth", "business", "pro"])
+async def test_follow_ups_are_unlimited_on_every_plan(plan_tier: str) -> None:
     tenant = _make_tenant()
     tenant.plan_tier = plan_tier
     now = datetime(2026, 11, 27, 9, 30, tzinfo=timezone.utc)
     lead = _make_lead(tenant.id, chaser_step=0, last_outbound_msg_at=now - timedelta(hours=3))
-    db = _FakeCronDB([(lead, tenant)], used=used)
+    db = _FakeCronDB([(lead, tenant)])
     summary = await run_chaser_batch(
         db,  # type: ignore[arg-type]
         now_utc=now,
         llm_client=_FakeLLMClient(),  # type: ignore[arg-type]
         wa_client=_FakeWhatsAppClient(),  # type: ignore[arg-type]
     )
-    return summary, lead
-
-
-@pytest.mark.asyncio
-async def test_starter_follow_up_limit_blocks_and_keeps_lead_queued() -> None:
-    summary, lead = await _run_with_used("starter", 50)
-    assert summary["sent"] == 0
-    assert summary["limit_reached"] == 1
-    assert lead.chaser_step == 0
-
-
-@pytest.mark.asyncio
-async def test_starter_under_limit_sends() -> None:
-    summary, lead = await _run_with_used("starter", 49)
     assert summary["sent"] == 1
+    assert "limit_reached" not in summary
     assert lead.chaser_step == 1
-
-
-@pytest.mark.asyncio
-async def test_pro_is_unlimited() -> None:
-    summary, _ = await _run_with_used("pro", 10_000)
-    assert summary["sent"] == 1
-    assert summary["limit_reached"] == 0
 
 
 def test_cron_endpoint_requires_valid_secret() -> None:

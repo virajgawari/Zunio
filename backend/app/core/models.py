@@ -14,6 +14,7 @@ from sqlalchemy import (
     CheckConstraint,
     Date,
     DateTime,
+    Float,
     Enum as SAEnum,
     ForeignKey,
     Index,
@@ -111,6 +112,24 @@ class Tenant(Base):
         Integer, nullable=False, default=3, server_default="3"
     )
 
+    # Business profile: type drives defaults for booking / product cards / map pin.
+    business_type: Mapped[str] = mapped_column(
+        Text, nullable=False, default="services", server_default="services"
+    )
+    booking_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    products_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    location_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    website_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    address: Mapped[str | None] = mapped_column(Text, nullable=True)
+    latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+
     # Business Configuration
     working_hours: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     automation_mode: Mapped[AutomationMode] = mapped_column(
@@ -172,6 +191,15 @@ class Tenant(Base):
             "billing_provider IN ('razorpay', 'dodo')", name="ck_tenants_billing_provider"
         ),
         CheckConstraint("role IN ('vendor', 'admin')", name="ck_tenants_role"),
+        CheckConstraint(
+            "business_type IN ('services', 'ecommerce', 'restaurant', 'retail', 'other')",
+            name="ck_tenants_business_type",
+        ),
+        CheckConstraint(
+            "(latitude IS NULL AND longitude IS NULL) OR "
+            "(latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180)",
+            name="ck_tenants_geo_pin",
+        ),
         Index("idx_tenants_whatsapp_phone_id", "whatsapp_phone_id"),
         Index("idx_tenants_plan_status", "plan_status"),
         Index("idx_tenants_public_slug", "public_slug", unique=True),
@@ -308,8 +336,17 @@ class Message(Base):
     )
     critic_verdict: Mapped[str | None] = mapped_column(Text, nullable=True)
     token_usage: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    # Product / link / location cards shown under the message (built from DB rows only).
+    attachments: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default="[]"
+    )
+    # clock_timestamp() (real wall time per row), not now() (transaction start): the customer
+    # message and the AI reply are saved in one transaction and must keep their order.
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
+        DateTime(timezone=True),
+        nullable=False,
+        default=func.clock_timestamp(),
+        server_default=func.now(),
     )
 
     lead: Mapped[Lead] = relationship(back_populates="messages")
@@ -445,3 +482,133 @@ class AdminAuditLog(Base):
     )
 
     __table_args__ = (Index("idx_admin_audit_created", "created_at"),)
+
+
+class Product(Base):
+    """A product/menu item found by the website crawl or uploaded via CSV."""
+
+    __tablename__ = "products"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    dedup_key: Mapped[str] = mapped_column(Text, nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    currency: Mapped[str] = mapped_column(Text, nullable=False, default="INR", server_default="INR")
+    url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    image_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sku: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 'crawl' | 'csv' | 'manual'
+    source: Mapped[str] = mapped_column(Text, nullable=False, default="manual", server_default="manual")
+    source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    embedding: Mapped[list[float]] = mapped_column(Vector(768), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "dedup_key", name="uq_products_tenant_dedup"),
+        CheckConstraint("source IN ('crawl', 'csv', 'manual')", name="ck_products_source"),
+        Index("idx_products_tenant_active", "tenant_id", "is_active"),
+    )
+
+
+class CrawlJob(Base):
+    """One website scan. Pages live in crawl_pages and are processed by a queue worker."""
+
+    __tablename__ = "crawl_jobs"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    root_url: Mapped[str] = mapped_column(Text, nullable=False)
+    # 'running' | 'done' | 'failed' | 'cancelled'
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="running", server_default="running")
+    page_limit: Mapped[int] = mapped_column(Integer, nullable=False, default=10, server_default="10")
+    pages_found: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    pages_done: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    pages_failed: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    sitemap_checked: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    products_available: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    products_planned: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('running', 'done', 'failed', 'cancelled')", name="ck_crawl_jobs_status"
+        ),
+        Index("idx_crawl_jobs_tenant_started", "tenant_id", "started_at"),
+        Index("idx_crawl_jobs_status", "status"),
+    )
+
+
+class CrawlPage(Base):
+    """One URL of a tenant's site. The row survives re-crawls so exclusions stick."""
+
+    __tablename__ = "crawl_pages"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    job_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("crawl_jobs.id", ondelete="CASCADE"), nullable=False
+    )
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    title: Mapped[str | None] = mapped_column(Text, nullable=True)
+    depth: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # 'queued' | 'fetching' | 'done' | 'failed' | 'skipped' | 'excluded'
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="queued", server_default="queued")
+    content_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
+    chunks_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    products_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    fetched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "url", name="uq_crawl_pages_tenant_url"),
+        CheckConstraint(
+            "status IN ('queued', 'fetching', 'done', 'failed', 'skipped', 'excluded')",
+            name="ck_crawl_pages_status",
+        ),
+        Index("idx_crawl_pages_job_status", "job_id", "status"),
+        Index("idx_crawl_pages_tenant", "tenant_id"),
+    )

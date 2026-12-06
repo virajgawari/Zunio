@@ -248,3 +248,20 @@ def test_hard_rules_keep_chitchat_for_out_of_scope() -> None:
         engagement_quality="chitchat",
     )
     assert enforce_router_hard_rules(raw).engagement_quality == "chitchat"
+
+
+def test_booking_disabled_routes_booking_request_to_rag() -> None:
+    raw = RouterOutput(
+        detected_language="en",
+        intent="booking_request",
+        sentiment="neutral",
+        requires_escalation=False,
+        escalation_reason=None,
+        extracted_service=None,
+        extracted_date_time_text=None,
+        target_agent="3_booking",
+    )
+    assert enforce_router_hard_rules(raw, booking_enabled=True).target_agent == "3_booking"
+    off = enforce_router_hard_rules(raw, booking_enabled=False)
+    assert off.target_agent == "2_rag"
+    assert off.intent == "faq_pricing"

@@ -13,7 +13,7 @@ on:
       job:
         description: "Which job to run"
         type: choice
-        options: [reminders, run-chaser, owner-reports]
+        options: [reminders, run-chaser, owner-reports, crawl]
         default: reminders
 
 jobs:
@@ -29,9 +29,9 @@ jobs:
           else
             m=$(date -u +%M)
             if [ $((10#$m % 30)) -lt 15 ]; then
-              echo "paths=reminders owner-reports run-chaser" >> "$GITHUB_OUTPUT"
+              echo "paths=reminders owner-reports crawl run-chaser" >> "$GITHUB_OUTPUT"
             else
-              echo "paths=reminders owner-reports" >> "$GITHUB_OUTPUT"
+              echo "paths=reminders owner-reports crawl" >> "$GITHUB_OUTPUT"
             fi
           fi
       - name: Call backend
@@ -40,6 +40,10 @@ jobs:
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
         run: |
           set -e
+          if [ -z "$BACKEND_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "::warning::BACKEND_URL or CRON_SECRET repo secret is not set; skipping cron calls."
+            exit 0
+          fi
           for p in ${{ steps.pick.outputs.paths }}; do
             echo "POST /api/cron/$p"
             curl -fsS --retry 3 --retry-delay 20 --retry-all-errors --max-time 90 \

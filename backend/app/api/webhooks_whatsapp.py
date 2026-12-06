@@ -27,6 +27,7 @@ from app.core.models import (
 from app.core.orchestrator import OrchestratorResult, process_inbound_message
 from app.core.security import decrypt_token
 from app.core.state_machine import BillingInactiveError
+from app.services.attachments import attachments_as_text
 from app.services.escalation import EscalationDeliveryError, send_owner_escalation_alert
 from app.services.notify import build_booking_email, email_configured, send_owner_email
 from app.services.usage import usage_context
@@ -245,7 +246,9 @@ async def receive_whatsapp_webhook(
                     phone_number_id=tenant.whatsapp_phone_id,
                     access_token=decrypt_token(tenant.whatsapp_access_token, settings),
                     to_phone=lead.customer_phone,
-                    body=result.reply_text,
+                    body="\n\n".join(
+                        t for t in (result.reply_text, attachments_as_text(result.attachments)) if t
+                    ),
                 )
             if result.outbound_message is not None and sent_wamid:
                 result.outbound_message.whatsapp_msg_id = sent_wamid

@@ -209,3 +209,19 @@ def test_select_plan_endpoint() -> None:
     assert res.json()["billing_provider"] == "razorpay"
     assert res.json()["plan_tier"] == "growth"
     assert res.json()["plan_status"] == "trial"
+
+
+def test_catalog_prices_and_crawl_limits() -> None:
+    from app.services.billing import CRAWL_PAGE_LIMITS, PLAN_CATALOG, TIER_REPLY_LIMITS
+
+    assert TIER_REPLY_LIMITS == {"starter": 5000, "growth": 12000, "business": 30000}
+    assert CRAWL_PAGE_LIMITS == {"starter": 50, "growth": 200, "business": 1000}
+    assert [p["monthly_amount"] for p in PLAN_CATALOG["razorpay"]] == [2499, 4999, 9999]
+    assert [p["monthly_amount"] for p in PLAN_CATALOG["dodo"]] == [49, 99, 199]
+
+
+def test_price_hint_uses_catalog() -> None:
+    from app.services.billing import price_hint
+
+    assert "2,499" in price_hint("razorpay") and "9,999" in price_hint("razorpay")
+    assert "$49" in price_hint("dodo") and "$199" in price_hint("dodo")

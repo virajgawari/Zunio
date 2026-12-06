@@ -16,7 +16,7 @@ function formatCategory(category: string): string {
     case "consultant":
       return "Independent Consultant";
     default:
-      return category;
+      return category.trim().replace(/\b\w/g, (c) => c.toUpperCase());
   }
 }
 

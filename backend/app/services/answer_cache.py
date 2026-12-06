@@ -43,12 +43,16 @@ def chunk_fingerprint(chunks: Iterable[RetrievedChunk]) -> str:
 
 
 def make_key(
-    tenant_id: uuid.UUID, language: str, query_text: str, chunks: Iterable[RetrievedChunk]
+    tenant_id: uuid.UUID,
+    language: str,
+    query_text: str,
+    chunks: Iterable[RetrievedChunk],
+    variant: str = "",
 ) -> str | None:
     norm = normalize_query(query_text)
     if len(norm) < MIN_QUERY_CHARS:
         return None
-    return f"{tenant_id}|{language}|{norm}|{chunk_fingerprint(chunks)}"
+    return f"{tenant_id}|{language}|{variant}|{norm}|{chunk_fingerprint(chunks)}"
 
 
 def get(key: str | None, *, now: float | None = None) -> RagOutput | None:

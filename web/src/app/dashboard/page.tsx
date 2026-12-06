@@ -1,5 +1,7 @@
 "use client";
 
+import { Linkify } from "@/components/chat/Linkify";
+import { AttachmentCards } from "@/components/chat/AttachmentCards";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { loginHref } from "@/lib/useSession";
@@ -822,7 +824,8 @@ function DashboardContent() {
                                 </div>
                               ) : (
                                 <>
-                                  <p className="whitespace-pre-line">{msg.content}</p>
+                                  <p className="whitespace-pre-line"><Linkify text={msg.content} /></p>
+                                  <AttachmentCards attachments={msg.attachments} />
 
                                   {isDraft && (
                                     <div className="mt-3 flex flex-col gap-2 border-t border-[#F3C6B4]/60 pt-2.5 sm:flex-row sm:items-center">

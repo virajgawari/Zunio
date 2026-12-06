@@ -12,6 +12,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.schemas import ChatAttachment
+from app.services.attachments import parse_attachments
 from app.agents.schemas import ChatTurn
 from app.core.config import Settings, get_settings
 from app.core.db import get_db
@@ -68,6 +70,7 @@ class WebChatMessageItem(BaseModel):
     agent_name: str | None = None
     critic_verdict: str | None = None
     cited_sources: list[ChatCitationItem] = Field(default_factory=list)
+    attachments: list[ChatAttachment] = Field(default_factory=list)
     created_at: datetime | None = None
 
 
@@ -207,6 +210,7 @@ async def _list_lead_messages(
             cited_sources=[
                 citation_map[cid] for cid in (m.cited_chunk_ids or []) if cid in citation_map
             ],
+            attachments=parse_attachments(getattr(m, "attachments", None)),
             created_at=m.created_at,
         )
         for m in rows

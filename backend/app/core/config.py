@@ -63,6 +63,13 @@ class Settings(BaseSettings):
     openrouter_fast_model: str = "google/gemma-3-27b-it:free"
     openrouter_reasoning_model: str = "meta-llama/llama-3.3-70b-instruct"
 
+    # Website crawler + geocoding (OpenStreetMap Nominatim; keep the usage policy: 1 req/s, real UA)
+    crawler_user_agent: str = "ZeroLeakageBot/1.0 (website sync for business owners)"
+    nominatim_base_url: str = "https://nominatim.openstreetmap.org"
+    nominatim_user_agent: str = "ZeroLeakageAgent/1.0"
+    nominatim_email: str = ""
+    geocoding_enabled: bool = True
+
     # "Coming soon" switches: the code stays, the endpoints return 403 until enabled.
     whatsapp_enabled: bool = False
     gcal_enabled: bool = False

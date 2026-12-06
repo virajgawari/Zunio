@@ -1,5 +1,6 @@
 "use client";
 
+import { Linkify } from "@/components/chat/Linkify";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
@@ -161,7 +162,7 @@ export default function AdminTenantPage() {
             <ul className="mt-3 space-y-2">
               {chat.messages.map((m) => (
                 <li key={m.id} className={`max-w-[80%] rounded-lg px-3 py-2 text-sm ${m.direction === "inbound" ? "bg-[#F3F4F6]" : "ml-auto bg-[#E8F3EC]"}`}>
-                  {m.content}
+                  <Linkify text={m.content} />
                   <p className="mt-1 text-[10px] text-[#6B7280]">{m.agent_name ? `${m.agent_name} · ` : ""}{when(m.created_at)}</p>
                 </li>
               ))}

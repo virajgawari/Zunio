@@ -95,7 +95,7 @@
 
 - [x] **Task 4.2 — Razorpay Subscriptions & Dodo Payments Webhooks**
   - **Files:** `backend/app/api/webhooks_billing.py`, `backend/app/services/billing.py`, `backend/tests/test_billing.py`.
-  - **Scope:** Razorpay ₹1 UPI AutoPay 7-day trial -> ₹999/₹2,499/mo + Dodo Payments $39/$89/mo webhook signature verification & `plan_status` transitions.
+  - **Scope:** Razorpay ₹1 UPI AutoPay 7-day trial -> ₹2,499/₹4,999/₹9,999/mo + Dodo Payments $49/$99/$199/mo webhook signature verification & `plan_status` transitions.
   - **Verification Gate:** `pytest backend/tests/test_billing.py` verifies `trial -> active` and `past_due/expired` account blocking.
 
 - [x] **Task 4.3 — Next.js 15 Vendor Onboarding Wizard & Settings UI**

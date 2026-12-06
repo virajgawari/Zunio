@@ -20,6 +20,7 @@ from app.services.billing import (
     ADDON_PACK,
     PLAN_CATALOG,
     normalize_tier,
+    price_hint,
     apply_billing_event,
     verify_dodo_signature,
     verify_razorpay_signature,
@@ -66,11 +67,7 @@ async def select_tenant_plan(
 
     await db.commit()
 
-    hint = (
-        "Razorpay ₹1 UPI AutoPay mandate ready (7-day trial -> ₹999/₹2,499/₹4,999 per month)."
-        if payload.provider == "razorpay"
-        else "Dodo Payments Global MoR subscription ready (7-day trial -> $19/$49/$99 per month)."
-    )
+    hint = price_hint(payload.provider)
     return SelectPlanResponse(
         tenant_id=tenant.id,
         billing_provider=tenant.billing_provider,

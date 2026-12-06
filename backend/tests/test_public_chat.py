@@ -432,3 +432,29 @@ def test_public_chat_no_email_when_resend_unconfigured(monkeypatch) -> None:
     assert res.status_code == 200
     assert res.json()["owner_notified"] is False
     assert sent == []
+
+
+def _public_body(tenant: Tenant) -> dict:
+    app = create_app()
+    db = _PublicChatDB([tenant])
+
+    async def _override_db():
+        yield db
+
+    app.dependency_overrides[get_db] = _override_db
+    return TestClient(app).get(f"/api/public/{tenant.public_slug}").json()
+
+
+def test_public_profile_location_only_when_allowed() -> None:
+    t = _make_tenant("Shop", "shop")
+    t.address, t.latitude, t.longitude = "MG Road", 12.9, 77.6
+    t.location_enabled = True
+    body = _public_body(t)
+    assert body["location"] == {"latitude": 12.9, "longitude": 77.6, "address": "MG Road"}
+
+    t.location_enabled = False
+    assert _public_body(t)["location"] is None
+
+    t.location_enabled = True
+    t.latitude = t.longitude = None
+    assert _public_body(t)["location"] is None

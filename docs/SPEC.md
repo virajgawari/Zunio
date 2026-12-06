@@ -25,8 +25,8 @@ Local service businesses (clinics, salons, spas, consultants) lose 30–50% of i
 3. Clicks **"Connect Google Calendar"** (OAuth 2.0) -> encrypted refresh/access tokens stored on `tenants`.
 4. Clicks **"Connect WhatsApp"** (Meta Embedded Signup v4) -> WABA ID, Phone Number ID, and token stored on `tenants`.
 5. Selects billing plan:
-   - **India (Razorpay Subscriptions):** ₹1 UPI AutoPay 7-day trial -> ₹999/mo (Starter) or ₹2,499/mo (Pro).
-   - **Global (Dodo Payments MoR):** $39/mo or $89/mo.
+   - **India (Razorpay Subscriptions):** ₹1 UPI AutoPay 7-day trial -> ₹2,499 (Starter) / ₹4,999 (Growth) / ₹9,999 (Business) per month, with 5,000 / 12,000 / 30,000 replies and unlimited follow-ups.
+   - **Global (Dodo Payments MoR):** $49 (Starter) / $99 (Growth) / $199 (Business) per month.
 6. Minimal Vendor Settings View:
    - Toggle **Draft Mode** (AI drafts replies for approval / logs without auto-sending) vs. **Auto-Pilot Mode** (AI sends directly after Critic approval).
    - Read-only **Lead Log** table showing recent leads, current state, and message count.

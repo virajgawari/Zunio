@@ -3,11 +3,15 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { QrReceptionKit } from "@/components/QrReceptionKit";
+import { BusinessProfileCard, BusinessTypeFields } from "@/components/onboarding/BusinessProfileForm";
+import { ProductsPanel } from "@/components/onboarding/ProductsPanel";
+import { WebsiteCrawlPanel } from "@/components/onboarding/WebsiteCrawlPanel";
 import { PLANS, type PlanTier } from "@/lib/plans";
 import { GCAL_COMING_SOON, WHATSAPP_COMING_SOON } from "@/lib/features";
 import {
   api,
   ApiError,
+  type BusinessType,
   type KnowledgeChunkSummary,
   type ServiceDuration,
   type ServiceIntakeRule,
@@ -85,8 +89,59 @@ const DEFAULT_HOURS: Record<string, string[]> = {
   sat: ["10:00", "19:00"],
 };
 
+/** Accordion card used to keep the long "Price list" step compact. */
+function Collapsible({
+  title,
+  hint,
+  badge,
+  defaultOpen = false,
+  children,
+}: {
+  title: string;
+  hint?: string;
+  badge?: string;
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className="rounded-2xl border border-[#E6DFD5] bg-[#FBF9F6]">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className="flex w-full items-center justify-between gap-3 rounded-2xl px-5 py-3.5 text-left"
+      >
+        <span className="min-w-0">
+          <span className="block text-sm font-semibold text-[#1F1C18]">{title}</span>
+          {hint && <span className="mt-0.5 block text-xs text-[#6B645C]">{hint}</span>}
+        </span>
+        <span className="flex shrink-0 items-center gap-2">
+          {badge && (
+            <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#575049] ring-1 ring-inset ring-[#E2D9CE]">
+              {badge}
+            </span>
+          )}
+          <svg
+            viewBox="0 0 20 20"
+            className={`h-4 w-4 text-[#6B645C] transition-transform ${open ? "rotate-180" : ""}`}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            aria-hidden="true"
+          >
+            <path d="M5 8l5 5 5-5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </span>
+      </button>
+      {open && <div className="space-y-4 border-t border-[#EFEAE2] px-5 pb-5 pt-4">{children}</div>}
+    </div>
+  );
+}
+
 export default function OnboardingPage() {
   const [step, setStep] = useState<number>(1);
+  const [productsRefresh, setProductsRefresh] = useState(0);
   const [existingTenants, setExistingTenants] = useState<Tenant[]>([]);
   const [activeTenant, setActiveTenant] = useState<Tenant | null>(null);
   const [busy, setBusy] = useState(false);
@@ -96,6 +151,7 @@ export default function OnboardingPage() {
   // Step 1 form
   const [businessName, setBusinessName] = useState("");
   const [category, setCategory] = useState("clinic");
+  const [businessType, setBusinessType] = useState<BusinessType>("services");
   const [timezone, setTimezone] = useState("Asia/Kolkata");
   const [ownerName, setOwnerName] = useState("");
   const [ownerEmail, setOwnerEmail] = useState("");
@@ -114,6 +170,8 @@ export default function OnboardingPage() {
   const [chunks, setChunks] = useState<KnowledgeChunkSummary[]>([]);
   const [editingChunkId, setEditingChunkId] = useState<string | null>(null);
   const [editingChunkText, setEditingChunkText] = useState("");
+  const [chunkFilter, setChunkFilter] = useState("");
+  const [expandedChunks, setExpandedChunks] = useState<Set<string>>(new Set());
   const [intakeRules, setIntakeRules] = useState<ServiceIntakeRule[]>([]);
   const [newRuleService, setNewRuleService] = useState("");
   const [newRuleQuestion, setNewRuleQuestion] = useState("");
@@ -214,6 +272,7 @@ export default function OnboardingPage() {
       const { tenant: created } = await api.register({
         business_name: businessName,
         business_category: category,
+        business_type: businessType,
         timezone,
         owner_name: ownerName,
         owner_email: ownerEmail,
@@ -736,19 +795,12 @@ export default function OnboardingPage() {
                 />
               </label>
 
-              <label className="block">
-                <span className="text-xs font-medium text-[#3D3833]">Category</span>
-                <select
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value)}
-                  className={inputClass}
-                >
-                  <option value="clinic">Dental / Medical Clinic</option>
-                  <option value="salon">Hair &amp; Beauty Salon</option>
-                  <option value="spa">Wellness Spa</option>
-                  <option value="consultant">Independent Consultant</option>
-                </select>
-              </label>
+              <BusinessTypeFields
+                businessType={businessType}
+                category={category}
+                onType={setBusinessType}
+                onCategory={setCategory}
+              />
 
               <label className="block">
                 <span className="text-xs font-medium text-[#3D3833]">Owner full name</span>
@@ -877,6 +929,8 @@ export default function OnboardingPage() {
               </p>
             </div>
 
+            <BusinessProfileCard tenant={activeTenant} onSaved={setActiveTenant} />
+
             <div className="inline-flex rounded-full border border-[#E6DFD5] bg-[#EFEAE2] p-1">
               {(
                 [
@@ -900,8 +954,21 @@ export default function OnboardingPage() {
               ))}
             </div>
 
+            {ingestTab === "url" && (
+              <WebsiteCrawlPanel
+                tenantId={activeTenant.id}
+                initialUrl={activeTenant.website_url}
+                pageLimit={activeTenant.crawl_page_limit}
+                onUpgrade={() => setStep(3)}
+                onChanged={() => {
+                  setProductsRefresh((n) => n + 1);
+                  void refreshChunks(activeTenant.id).catch(() => undefined);
+                }}
+              />
+            )}
+
             <form onSubmit={handleIngest} className="space-y-4">
-              {ingestTab !== "file" && (
+              {ingestTab === "text" && (
                 <label className="block">
                   <span className="text-xs font-medium text-[#3D3833]">Source label</span>
                   <input
@@ -931,20 +998,6 @@ export default function OnboardingPage() {
                 </label>
               )}
 
-              {ingestTab === "url" && (
-                <label className="block">
-                  <span className="text-xs font-medium text-[#3D3833]">Website URL</span>
-                  <input
-                    required
-                    type="url"
-                    value={rateCardUrl}
-                    onChange={(e) => setRateCardUrl(e.target.value)}
-                    placeholder="https://yourclinic.in/services"
-                    className={inputClass}
-                  />
-                </label>
-              )}
-
               {ingestTab === "file" && (
                 <label className="block">
                   <span className="text-xs font-medium text-[#3D3833]">
@@ -960,6 +1013,7 @@ export default function OnboardingPage() {
               )}
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                {ingestTab !== "url" && (
                 <button
                   type="submit"
                   disabled={busy}
@@ -967,6 +1021,7 @@ export default function OnboardingPage() {
                 >
                   {busy ? "Saving..." : "Save to Price List"}
                 </button>
+                )}
                 {ingestTab === "text" && chunks.length > 0 && (
                   <button
                     type="button"
@@ -974,7 +1029,7 @@ export default function OnboardingPage() {
                     onClick={handleReplaceRateCard}
                     className="rounded-full border border-[#C25934] bg-white px-4 py-2 text-sm font-semibold text-[#C25934] hover:bg-[#FDF2EE] disabled:opacity-50"
                   >
-                    Replace whole rate card
+                    Replace rate card (website pages are kept)
                   </button>
                 )}
 
@@ -997,16 +1052,12 @@ export default function OnboardingPage() {
             </form>
 
             {/* Service durations & parallel capacity (Task 7.5) */}
-            <div className="space-y-4 rounded-2xl border border-[#E6DFD5] bg-[#FBF9F6] p-5">
-              <div>
-                <h3 className="text-sm font-semibold text-[#1F1C18]">
-                  How long each service takes
-                </h3>
-                <p className="mt-0.5 text-xs text-[#6B645C]">
-                  The AI offers slots that fit the service. Anything not listed is booked for 30
-                  minutes.
-                </p>
-              </div>
+            {activeTenant.booking_enabled !== false && (
+            <Collapsible
+              title="How long each service takes"
+              hint="The AI offers slots that fit the service. Anything not listed is booked for 30 minutes."
+              badge={`${services.length} service${services.length === 1 ? "" : "s"}`}
+            >
 
               <div className="grid gap-3 sm:grid-cols-12">
                 <label className="block sm:col-span-6">
@@ -1090,25 +1141,25 @@ export default function OnboardingPage() {
                   {savingServices ? "Saving..." : "Save Service Times"}
                 </button>
               </div>
-            </div>
+            </Collapsible>
+            )}
+
+            {activeTenant.products_enabled === true && (
+              <Collapsible
+                title="Products"
+                hint="Imported from your website scan or a CSV upload."
+              >
+                <ProductsPanel tenantId={activeTenant.id} refreshKey={productsRefresh} />
+              </Collapsible>
+            )}
 
             {/* Pre-Visit Safety & Intake Rules (Task 6.2) */}
-            <div className="space-y-4 rounded-2xl border border-[#E6DFD5] bg-[#FBF9F6] p-5">
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <h3 className="text-sm font-semibold text-[#1F1C18]">
-                    Pre-Visit Safety &amp; Intake Questions (Optional)
-                  </h3>
-                  <p className="mt-0.5 text-xs text-[#6B645C]">
-                    Add 1 quick question per service (e.g., allergies for a salon or first-visit
-                    check for a clinic). The AI asks this before confirming a slot and saves the
-                    answer to appointment notes.
-                  </p>
-                </div>
-                <span className="shrink-0 rounded-full bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#575049] ring-1 ring-inset ring-[#E2D9CE]">
-                  {intakeRules.length} rule{intakeRules.length === 1 ? "" : "s"}
-                </span>
-              </div>
+            {activeTenant.booking_enabled !== false && (
+            <Collapsible
+              title="Pre-visit safety & intake questions (optional)"
+              hint="One quick question per service, asked before the AI confirms a slot."
+              badge={`${intakeRules.length} rule${intakeRules.length === 1 ? "" : "s"}`}
+            >
 
               <div className="flex flex-wrap gap-2">
                 {INTAKE_RULE_PRESETS.map((preset) => (
@@ -1211,22 +1262,47 @@ export default function OnboardingPage() {
                   {savingIntake ? "Saving..." : "Save Intake Rules"}
                 </button>
               </div>
-            </div>
+            </Collapsible>
+            )}
 
-            <div className="border-t border-[#EFEAE2] pt-5">
-              <h3 className="text-xs font-semibold text-[#6B645C]">
-                Saved Price List &amp; FAQs ({chunks.length})
-              </h3>
+            <Collapsible
+              title="Saved price list & FAQs"
+              hint="Everything the AI can quote. Edit or delete entries here."
+              badge={String(chunks.length)}
+            >
               {chunks.length === 0 ? (
-                <p className="mt-2 text-sm text-[#9CA3AF]">No prices or FAQs added yet.</p>
+                <p className="text-sm text-[#9CA3AF]">No prices or FAQs added yet.</p>
               ) : (
-                <ul className="mt-3 divide-y divide-[#EFEAE2]">
-                  {chunks.map((chunk) => (
+                <>
+                <input
+                  type="search"
+                  value={chunkFilter}
+                  onChange={(e) => setChunkFilter(e.target.value)}
+                  placeholder="Search saved entries…"
+                  aria-label="Search saved entries"
+                  className={inputClass}
+                />
+                <ul className="max-h-[28rem] divide-y divide-[#EFEAE2] overflow-y-auto rounded-2xl border border-[#E6DFD5] bg-white px-4">
+                  {chunks
+                    .filter((c) => {
+                      const q = chunkFilter.trim().toLowerCase();
+                      return !q || `${c.source_label} ${c.content}`.toLowerCase().includes(q);
+                    })
+                    .map((chunk) => (
                     <li key={chunk.id} className="py-3">
                       <div className="flex items-center justify-between gap-3 text-xs text-[#6B645C]">
-                        <span className="font-medium text-[#1F1C18]">{chunk.source_label}</span>
-                        <div className="flex items-center gap-3">
-                          <span className="uppercase">{chunk.source_type}</span>
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="shrink-0 rounded-full bg-[#EFEAE2] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#575049]">
+                            {chunk.source_type}
+                          </span>
+                          <span
+                            title={chunk.source_label}
+                            className="truncate text-sm font-semibold text-[#1F1C18]"
+                          >
+                            {chunk.source_label}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-3">
                           {editingChunkId !== chunk.id && (
                             <>
                               <button
@@ -1284,25 +1360,51 @@ export default function OnboardingPage() {
                           </div>
                         </div>
                       ) : (
-                        <p className="mt-1 whitespace-pre-line text-sm text-[#4B5563]">
-                          {chunk.content}
-                        </p>
+                        <div className="mt-1.5">
+                          <p
+                            className={`whitespace-pre-line break-words text-[13px] leading-relaxed text-[#4B5563] ${
+                              expandedChunks.has(chunk.id) ? "" : "line-clamp-2"
+                            }`}
+                          >
+                            {chunk.content}
+                          </p>
+                          {chunk.content.length > 140 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedChunks((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(chunk.id)) next.delete(chunk.id);
+                                  else next.add(chunk.id);
+                                  return next;
+                                })
+                              }
+                              className="mt-1 text-xs font-medium text-[#1B4332] hover:underline"
+                            >
+                              {expandedChunks.has(chunk.id) ? "Show less" : "Show more"}
+                            </button>
+                          )}
+                        </div>
                       )}
                     </li>
                   ))}
                 </ul>
+                </>
               )}
-            </div>
+            </Collapsible>
 
             {activeTenant.public_slug && (
-              <div className="border-t border-[#EFEAE2] pt-5">
+              <Collapsible
+                title="Your QR code & booking link"
+                hint="Print it or share it so customers can reach your AI receptionist."
+              >
                 <QrReceptionKit
                   businessName={activeTenant.business_name}
                   businessCategory={activeTenant.business_category}
                   publicSlug={activeTenant.public_slug}
                   compact
                 />
-              </div>
+              </Collapsible>
             )}
           </div>
         )}

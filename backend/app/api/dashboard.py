@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.schemas import ChatAttachment
+from app.services.attachments import parse_attachments
 from app.api.onboarding import TenantResponse, serialize_tenant
 from app.core.auth import AuthClaims, require_tenant_owner
 from app.core.db import get_db
@@ -24,7 +26,7 @@ from app.core.models import (
 )
 from app.core.state_machine import transition_lead
 from app.core.rate_limit import reply_usage
-from app.services.billing import ADDON_PACK, followup_limit_for, followups_used_this_month
+from app.services.billing import ADDON_PACK
 from app.services.roi import compute_roi_stats
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
@@ -59,8 +61,6 @@ class DashboardStats(BaseModel):
     price_guardrails_triggered: int = 0
     verified_replies_count: int = 0
     reminders_sent: int = 0
-    followups_used: int = 0
-    followup_limit: int | None = None
     replies_used: int = 0
     reply_limit: int = 0
     addon_pack_replies: int = 0
@@ -100,6 +100,7 @@ class LeadMessageItem(BaseModel):
     agent_name: str | None = None
     critic_verdict: str | None = None
     cited_sources: list[CitationItem] = Field(default_factory=list)
+    attachments: list[ChatAttachment] = Field(default_factory=list)
     created_at: datetime | None = None
 
 
@@ -183,11 +184,6 @@ async def get_dashboard_overview(
     knowledge_chunks_count = int(chunk_count_res.scalar_one() or 0)
 
     roi = await compute_roi_stats(db, tenant, leads=leads, messages=all_messages)
-    followup_limit = followup_limit_for(tenant)
-    followups_used = (
-        await followups_used_this_month(db, tenant_id) if followup_limit is not None else 0
-    )
-
     replies_used, reply_limit = await reply_usage(db, tenant)
 
     stats = DashboardStats(
@@ -215,8 +211,6 @@ async def get_dashboard_overview(
         price_guardrails_triggered=roi.price_guardrails_triggered,
         verified_replies_count=roi.verified_replies_count,
         reminders_sent=roi.reminders_sent,
-        followups_used=followups_used,
-        followup_limit=followup_limit,
         replies_used=replies_used,
         reply_limit=reply_limit,
         addon_pack_replies=ADDON_PACK["replies"],
@@ -327,6 +321,7 @@ async def list_lead_messages(
             cited_sources=[
                 citation_map[cid] for cid in (m.cited_chunk_ids or []) if cid in citation_map
             ],
+            attachments=parse_attachments(getattr(m, "attachments", None)),
             created_at=m.created_at,
         )
         for m in messages
@@ -395,6 +390,7 @@ async def approve_draft_message(
         cited_sources=[
             citation_map[cid] for cid in (msg.cited_chunk_ids or []) if cid in citation_map
         ],
+        attachments=parse_attachments(getattr(msg, "attachments", None)),
         created_at=msg.created_at,
     )
 

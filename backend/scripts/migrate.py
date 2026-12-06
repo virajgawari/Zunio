@@ -37,6 +37,9 @@ EXPECTED_TABLES: tuple[str, ...] = (
     "leads",
     "messages",
     "appointments",
+    "products",
+    "crawl_jobs",
+    "crawl_pages",
 )
 EXPECTED_INDEXES: tuple[str, ...] = (
     "idx_knowledge_chunks_embedding_hnsw",
@@ -49,6 +52,9 @@ EXPECTED_INDEXES: tuple[str, ...] = (
     "idx_messages_tenant_lead_created",
     "idx_appointments_tenant_start",
     "idx_appointments_tenant_lead",
+    "idx_knowledge_chunks_tenant_url",
+    "idx_products_embedding_hnsw",
+    "idx_crawl_pages_job_status",
 )
 # (table, column) pairs added after the initial schema.
 EXPECTED_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -61,6 +67,17 @@ EXPECTED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("appointments", "source"),
     ("appointments", "customer_name"),
     ("appointments", "customer_phone"),
+    ("tenants", "business_type"),
+    ("tenants", "booking_enabled"),
+    ("tenants", "products_enabled"),
+    ("tenants", "location_enabled"),
+    ("tenants", "website_url"),
+    ("tenants", "address"),
+    ("tenants", "latitude"),
+    ("tenants", "longitude"),
+    ("messages", "attachments"),
+    ("crawl_jobs", "products_available"),
+    ("crawl_jobs", "products_planned"),
 )
 
 
@@ -192,7 +209,7 @@ def verify_schema(database_url: str) -> bool:
         ok = False
 
     if ok:
-        print("[verify] PASS: All extensions, enums, 5 core tables, and HNSW index verified.")
+        print("[verify] PASS: All extensions, enums, all expected tables, and HNSW index verified.")
     else:
         print("[verify] FAIL: Schema verification failed. Run with --apply --verify.", file=sys.stderr)
     return ok

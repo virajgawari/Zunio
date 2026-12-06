@@ -57,6 +57,93 @@ export interface Tenant {
   plan_status: PlanStatus;
   trial_ends_at: string | null;
   created_at: string | null;
+  business_type?: BusinessType;
+  booking_enabled?: boolean;
+  products_enabled?: boolean;
+  location_enabled?: boolean;
+  website_url?: string | null;
+  address?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  crawl_page_limit?: number;
+}
+
+export type BusinessType = "services" | "ecommerce" | "restaurant" | "retail" | "other";
+
+export interface ChatAttachment {
+  type: "product" | "link" | "location";
+  title: string;
+  url?: string | null;
+  image_url?: string | null;
+  description?: string | null;
+  price?: number | null;
+  currency?: string | null;
+  address?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+}
+
+export interface ProfileUpdatePayload {
+  business_name?: string;
+  business_category?: string;
+  business_type?: BusinessType;
+  booking_enabled?: boolean;
+  products_enabled?: boolean;
+  location_enabled?: boolean;
+  website_url?: string | null;
+  address?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+}
+
+export interface CrawlPage {
+  id: string;
+  url: string;
+  title: string | null;
+  status: string;
+  depth: number;
+  chunks_count: number;
+  products_count: number;
+  error: string | null;
+}
+
+export interface CrawlJob {
+  id: string;
+  root_url: string;
+  status: "running" | "done" | "failed" | "cancelled";
+  page_limit: number;
+  pages_found: number;
+  pages_done: number;
+  pages_failed: number;
+  products_available: number;
+  products_planned: number;
+  error: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface CrawlStatus {
+  page_limit: number;
+  plan_tier: string;
+  next_tier: string | null;
+  next_tier_label: string | null;
+  next_tier_page_limit: number | null;
+  products_read: number;
+  job: CrawlJob | null;
+  pages: CrawlPage[];
+}
+
+export interface Product {
+  id: string;
+  name: string;
+  description: string | null;
+  price: string | number | null;
+  currency: string;
+  url: string | null;
+  image_url: string | null;
+  sku: string | null;
+  source: "crawl" | "csv" | "manual";
+  is_active: boolean;
 }
 
 export interface KnowledgeChunkSummary {
@@ -83,8 +170,6 @@ export interface DashboardStats {
   price_guardrails_triggered?: number;
   verified_replies_count?: number;
   reminders_sent?: number;
-  followups_used?: number;
-  followup_limit?: number | null;
   replies_used?: number;
   reply_limit?: number;
   addon_pack_replies?: number;
@@ -107,6 +192,7 @@ export interface RegisterPayload {
   owner_whatsapp_phone: string;
   password: string;
   working_hours: Record<string, string[]>;
+  business_type?: BusinessType;
 }
 
 export interface DashboardOverview {
@@ -136,6 +222,7 @@ export interface LeadMessageItem {
   agent_name: string | null;
   critic_verdict: "approved" | "rejected" | "skipped" | null;
   cited_sources?: PublicCitationItem[];
+  attachments?: ChatAttachment[];
   created_at: string | null;
 }
 
@@ -226,6 +313,11 @@ export interface PublicBusinessProfile {
   timezone: string;
   working_hours: Record<string, string[]>;
   welcome_message: string;
+  business_type?: BusinessType;
+  booking_enabled?: boolean;
+  products_enabled?: boolean;
+  website_url?: string | null;
+  location?: { latitude: number; longitude: number; address?: string | null } | null;
 }
 
 export interface PublicVisitorSession {
@@ -250,6 +342,7 @@ export interface PublicChatMessageItem {
   content: string;
   sender: "customer" | "ai" | "owner";
   cited_sources: PublicCitationItem[];
+  attachments?: ChatAttachment[];
   created_at: string | null;
 }
 
@@ -558,6 +651,55 @@ export const api = {
     request<{ chunks_created: number }>(`/api/onboarding/tenants/${tenantId}/knowledge/text`, {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+
+  updateProfile: (tenantId: string, payload: ProfileUpdatePayload) =>
+    request<{ tenant: Tenant; geocode_status: "ok" | "not_found" | "skipped" | "pin" }>(
+      `/api/onboarding/tenants/${tenantId}/profile`,
+      { method: "PATCH", body: JSON.stringify(payload) }
+    ),
+
+  startCrawl: (tenantId: string, url: string) =>
+    request<CrawlStatus>(`/api/onboarding/tenants/${tenantId}/website/crawl`, {
+      method: "POST",
+      body: JSON.stringify({ url }),
+    }),
+
+  getCrawlStatus: (tenantId: string) =>
+    request<CrawlStatus>(`/api/onboarding/tenants/${tenantId}/website/crawl`),
+
+  setCrawlPageExcluded: (tenantId: string, pageId: string, excluded: boolean) =>
+    request<CrawlPage>(`/api/onboarding/tenants/${tenantId}/website/pages/${pageId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ excluded }),
+    }),
+
+  listProducts: (tenantId: string) =>
+    request<{ products: Product[]; total: number; limit: number }>(
+      `/api/onboarding/tenants/${tenantId}/products`
+    ),
+
+  uploadProductsCsv: (tenantId: string, csvBase64: string) =>
+    request<{ imported: number; errors: string[] }>(
+      `/api/onboarding/tenants/${tenantId}/products/csv`,
+      { method: "POST", body: JSON.stringify({ csv_base64: csvBase64 }) }
+    ),
+
+  updateProduct: (
+    tenantId: string,
+    productId: string,
+    payload: Partial<Pick<Product, "name" | "description" | "url" | "image_url" | "is_active">> & {
+      price?: string | null;
+    }
+  ) =>
+    request<Product>(`/api/onboarding/tenants/${tenantId}/products/${productId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteProduct: (tenantId: string, productId: string) =>
+    request<void>(`/api/onboarding/tenants/${tenantId}/products/${productId}`, {
+      method: "DELETE",
     }),
 
   ingestUrl: (tenantId: string, payload: { url: string; source_label?: string }) =>

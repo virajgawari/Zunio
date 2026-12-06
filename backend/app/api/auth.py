@@ -34,6 +34,7 @@ from app.core.config import Settings, get_settings
 from app.core.db import get_db
 from app.core.models import AutomationMode, PlanStatus, Tenant
 from app.core.rate_limit import extract_client_ip, rate_limiter
+from app.services.business_profile import apply_type_defaults
 from app.services.gcal import DEFAULT_WORKING_HOURS
 from app.services.notify import (
     build_password_reset_email,
@@ -65,6 +66,7 @@ class RegisterRequest(BaseModel):
         default_factory=lambda: {k: list(v) for k, v in DEFAULT_WORKING_HOURS.items()}
     )
     plan_tier: str = Field(default="starter", max_length=32)
+    business_type: str = Field(default="services", max_length=32)
 
 
 class LoginRequest(BaseModel):
@@ -170,6 +172,7 @@ async def register_vendor(
         created_at=now,
         updated_at=now,
     )
+    apply_type_defaults(tenant, payload.business_type)
     db.add(tenant)
     await db.commit()
     await db.refresh(tenant)

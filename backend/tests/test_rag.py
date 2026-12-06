@@ -175,3 +175,23 @@ async def test_retrieve_tenant_chunks_enforces_strict_tenant_isolation() -> None
     assert chunks[0].chunk_id == CHUNK_PRICING.chunk_id
     assert TENANT_A in captured_params[0].values()
     assert TENANT_B not in captured_params[0].values()
+
+
+def test_enforce_rag_hard_rules_booking_off_never_offers_booking() -> None:
+    payload = RagInput(
+        tenant_id=TENANT_A,
+        lead_id=uuid.uuid4(),
+        detected_language="en",
+        query_text="Price for braces?",
+        retrieved_chunks=[CHUNK_PRICING],
+        booking_enabled=False,
+    )
+    raw = RagOutput(
+        draft_reply="Braces cost what the price list says.",
+        cited_chunk_ids=[CHUNK_PRICING.chunk_id],
+        quoted_prices=[],
+        has_sufficient_context=True,
+        suggested_next_state="QUALIFYING",
+        should_offer_booking=True,
+    )
+    assert enforce_rag_hard_rules(payload, raw).should_offer_booking is False

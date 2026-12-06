@@ -9,7 +9,7 @@ from app.services.llm_client import LLMResult, MultiProviderLLMClient, get_llm_c
 
 ESCALATION_INTENTS = frozenset({"discount_request", "complaint_anger", "human_request"})
 
-ROUTER_SYSTEM_PROMPT = """You are Agent 1 (Intake & Language Router) for a local service business WhatsApp assistant.
+ROUTER_SYSTEM_PROMPT = """You are Agent 1 (Intake & Language Router) for a local business WhatsApp assistant (the input has `business_type`: services, ecommerce, restaurant, retail or other).
 Your job is ONLY to classify the customer's latest message into structured JSON. NEVER write a customer reply.
 
 Rules:
@@ -40,6 +40,8 @@ Rules:
    - "chitchat": small talk, jokes, personal questions to the bot ("who are you", "are you a robot"), testing the bot, or unrelated topics with no business intent.
    - "spam": ads, gibberish, abuse, or repeated nonsense.
    When unsure, use "genuine". A plain greeting is "genuine".
+7. Set asks_location = true when the customer asks where the business is, its address, directions or a map. Set asks_product = true when the customer asks about a specific product, item, menu dish, catalogue, or wants to see/buy something, or asks what the business sells or which product is popular, famous, best-selling or recommended.
+8. If `booking_enabled` is false this business takes NO appointments: never use "booking_request", "slot_confirmation" or "reschedule_cancel"; treat such messages as "faq_pricing".
 """
 
 
@@ -57,7 +59,7 @@ def _force_genuine_on_business_intent(output: RouterOutput) -> RouterOutput:
     return output
 
 
-def enforce_router_hard_rules(output: RouterOutput) -> RouterOutput:
+def enforce_router_hard_rules(output: RouterOutput, booking_enabled: bool = True) -> RouterOutput:
     """Deterministically enforce Agent 1 hard safety rules regardless of LLM output."""
     must_escalate = (
         output.requires_escalation
@@ -86,14 +88,25 @@ def enforce_router_hard_rules(output: RouterOutput) -> RouterOutput:
     output = _force_genuine_on_business_intent(output)
 
     # Ensure booking intents route to 3_booking and others to 2_rag
-    if output.intent in ("booking_request", "slot_confirmation", "reschedule_cancel"):
+    if booking_enabled and output.intent in (
+        "booking_request",
+        "slot_confirmation",
+        "reschedule_cancel",
+    ):
         target = "3_booking"
     else:
         target = "2_rag"
 
+    updates: dict = {}
+    if not booking_enabled and output.intent in (
+        "booking_request",
+        "slot_confirmation",
+        "reschedule_cancel",
+    ):
+        updates["intent"] = "faq_pricing"
     if output.target_agent != target:
-        return output.model_copy(update={"target_agent": target})
-    return output
+        updates["target_agent"] = target
+    return output.model_copy(update=updates) if updates else output
 
 
 async def run_router_agent(
@@ -112,7 +125,7 @@ async def run_router_agent(
         response_schema=RouterOutput,
         temperature=0.0,
     )
-    enforced = enforce_router_hard_rules(result.data)
+    enforced = enforce_router_hard_rules(result.data, payload.booking_enabled)
     return LLMResult(
         data=enforced,
         provider=result.provider,

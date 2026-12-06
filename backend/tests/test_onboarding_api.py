@@ -119,19 +119,6 @@ class _InMemoryOnboardingDB:
                 return _FakeResult([t for t in self.tenants if t.id == tid])
             return _FakeResult(list(self.tenants))
 
-        if "count(*)" in sql.lower() and "FROM messages" in sql:
-            # Starter follow-up usage counter (billing.followups_used_this_month).
-            tid = next((v for k, v in params.items() if "tenant_id" in k), None)
-            return _FakeResult(
-                [
-                    sum(
-                        1
-                        for m in self.messages
-                        if m.tenant_id == tid and getattr(m, "agent_name", None) == "4_chaser"
-                    )
-                ]
-            )
-
         if "count(messages.id)" in sql.lower():
             tid = next((v for k, v in params.items() if "tenant_id" in k), None)
             if "GROUP BY" in sql.upper():
@@ -703,3 +690,79 @@ def test_knowledge_edit_delete_are_tenant_scoped() -> None:
     delete = client.delete(f"/api/onboarding/tenants/{tid_b}/knowledge/{cid_a}")
     assert delete.status_code == 404
     assert all(c.is_active for c in db.chunks)
+
+
+# ---- profile PATCH (business type, switches, location) ------------------------------
+
+
+def _profile_client(geo: Any = None) -> tuple[TestClient, str, dict[str, int]]:
+    from app.api.onboarding import get_geocode_fn
+
+    calls = {"n": 0}
+
+    async def _geo(address: str):
+        calls["n"] += 1
+        return geo
+
+    db = _InMemoryOnboardingDB()
+    client = _build_client(db)
+    client.app.dependency_overrides[get_geocode_fn] = lambda: _geo
+    res = client.post(
+        "/api/onboarding/tenants",
+        json={
+            "business_name": "Shop",
+            "business_category": "retail",
+            "timezone": "Asia/Kolkata",
+            "owner_name": "Owner",
+            "owner_email": "o@shop.in",
+            "owner_whatsapp_phone": "+919820012345",
+        },
+    )
+    assert res.status_code == 201
+    return client, res.json()["id"], calls
+
+
+def test_profile_patch_custom_category_and_ecommerce_defaults() -> None:
+    client, tid, _ = _profile_client()
+    res = client.patch(
+        f"/api/onboarding/tenants/{tid}/profile",
+        json={"business_category": "Handmade candles", "business_type": "ecommerce"},
+    )
+    assert res.status_code == 200
+    t = res.json()["tenant"]
+    assert t["business_category"] == "Handmade candles"
+    assert t["business_type"] == "ecommerce"
+    assert t["booking_enabled"] is False
+    assert t["products_enabled"] is True
+
+
+def test_profile_patch_geocodes_address_and_explicit_pin_skips_it() -> None:
+    client, tid, calls = _profile_client(geo=(12.9, 77.6))
+    res = client.patch(f"/api/onboarding/tenants/{tid}/profile", json={"address": "MG Road"})
+    assert res.json()["geocode_status"] == "ok"
+    assert res.json()["tenant"]["latitude"] == 12.9
+    assert calls["n"] == 1
+
+    res = client.patch(
+        f"/api/onboarding/tenants/{tid}/profile",
+        json={"address": "Elsewhere", "latitude": 10.0, "longitude": 20.0},
+    )
+    assert res.json()["geocode_status"] == "pin"
+    assert res.json()["tenant"]["longitude"] == 20.0
+    assert calls["n"] == 1
+
+
+def test_profile_patch_rejects_bad_pin_and_type() -> None:
+    client, tid, _ = _profile_client()
+    url = f"/api/onboarding/tenants/{tid}/profile"
+    assert client.patch(url, json={"latitude": 123.0, "longitude": 10.0}).status_code == 422
+    assert client.patch(url, json={"latitude": 10.0}).status_code == 422
+    assert client.patch(url, json={"business_type": "nope"}).status_code == 422
+
+
+def test_profile_patch_unsafe_website_url_is_400() -> None:
+    client, tid, _ = _profile_client()
+    res = client.patch(
+        f"/api/onboarding/tenants/{tid}/profile", json={"website_url": "http://127.0.0.1/x"}
+    )
+    assert res.status_code == 400

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 import time
+from collections import OrderedDict
 from typing import Literal
 
 from google import genai
@@ -14,6 +15,11 @@ from app.core.config import get_settings
 from app.services.usage import record_usage
 
 EmbeddingTaskType = Literal["RETRIEVAL_DOCUMENT", "RETRIEVAL_QUERY"]
+
+EMBED_BATCH_SIZE = 100  # Gemini allows at most 100 texts per embed request
+QUERY_CACHE_SIZE = 256
+EMBED_MAX_RETRIES = 4
+EMBED_RETRY_BASE_SECONDS = 2.0
 
 
 def _l2_normalize(vector: list[float]) -> list[float]:
@@ -45,6 +51,7 @@ class EmbeddingService:
         self.model = model or settings.gemini_embedding_model
         self.output_dim = output_dim or settings.gemini_embedding_dim
         self._client: genai.Client | None = None
+        self._query_cache: OrderedDict[str, list[float]] = OrderedDict()
 
     @property
     def client(self) -> genai.Client:
@@ -89,12 +96,37 @@ class EmbeddingService:
         texts: list[str],
         task_type: EmbeddingTaskType = "RETRIEVAL_DOCUMENT",
     ) -> list[list[float]]:
+        vectors: list[list[float]] = []
+        for start in range(0, len(texts), EMBED_BATCH_SIZE):
+            vectors.extend(
+                await self._embed_batch(texts[start : start + EMBED_BATCH_SIZE], task_type)
+            )
+        return vectors
+
+    async def _embed_with_retry(
+        self, texts: list[str], task_type: EmbeddingTaskType
+    ) -> list[list[float]]:
+        """Retry rate-limit (429 / quota) errors with exponential backoff."""
+        for attempt in range(EMBED_MAX_RETRIES + 1):
+            try:
+                return await asyncio.to_thread(self._embed_sync, texts, task_type)
+            except Exception as exc:
+                msg = str(exc).lower()
+                rate_limited = "429" in msg or "resource_exhausted" in msg or "quota" in msg
+                if not rate_limited or attempt >= EMBED_MAX_RETRIES:
+                    raise
+                await asyncio.sleep(EMBED_RETRY_BASE_SECONDS * (2**attempt))
+        raise RuntimeError("unreachable")
+
+    async def _embed_batch(
+        self, texts: list[str], task_type: EmbeddingTaskType
+    ) -> list[list[float]]:
         started = time.monotonic()
         # The embed API doesn't return token counts; ~4 chars per token is close enough
         # for cost tracking.
         approx_tokens = sum(len(t) for t in texts) // 4
         try:
-            vectors = await asyncio.to_thread(self._embed_sync, texts, task_type)
+            vectors = await self._embed_with_retry(texts, task_type)
         except Exception as exc:
             await record_usage(
                 kind="embedding",
@@ -119,7 +151,15 @@ class EmbeddingService:
         return vectors
 
     async def embed_query(self, query: str) -> list[float]:
+        key = query.strip()
+        cached = self._query_cache.get(key)
+        if cached is not None:
+            self._query_cache.move_to_end(key)
+            return cached
         vectors = await self.embed_texts([query], task_type="RETRIEVAL_QUERY")
+        self._query_cache[key] = vectors[0]
+        while len(self._query_cache) > QUERY_CACHE_SIZE:
+            self._query_cache.popitem(last=False)
         return vectors[0]
 
 

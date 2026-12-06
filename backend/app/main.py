@@ -15,6 +15,7 @@ from app.api.admin_console import router as admin_console_router
 from app.api.appointments import router as appointments_router
 from app.api.auth import public_session_router
 from app.api.auth import router as auth_router
+from app.api.catalog import router as catalog_router
 from app.api.chat import router as chat_router
 from app.api.cron import router as cron_router
 from app.api.dashboard import router as dashboard_router
@@ -73,6 +74,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     app.include_router(chat_router)
     app.include_router(cron_router)
     app.include_router(onboarding_router)
+    app.include_router(catalog_router)
     app.include_router(dashboard_router)
     app.include_router(appointments_router)
     app.include_router(billing_router)

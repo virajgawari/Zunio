@@ -1,5 +1,7 @@
 "use client";
 
+import { Linkify } from "@/components/chat/Linkify";
+import { AttachmentCards } from "@/components/chat/AttachmentCards";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { loginHref } from "@/lib/useSession";
@@ -371,7 +373,8 @@ function WebChatContent() {
                               : "rounded-bl-sm border border-[#E6DFD5] bg-white text-[#1F1C18] shadow-2xs"
                         }`}
                       >
-                        <p className="whitespace-pre-line">{msg.content}</p>
+                        <p className="whitespace-pre-line"><Linkify text={msg.content} /></p>
+                        <AttachmentCards attachments={msg.attachments} />
                       </div>
                       {isCustomer && (
                         <span className="mt-0.5 px-1 text-[10px] text-[#9CA3AF]">

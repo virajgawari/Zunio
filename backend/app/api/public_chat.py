@@ -20,10 +20,18 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.schemas import ChatAttachment
+from app.services.attachments import parse_attachments
 from app.agents.schemas import ChatTurn
 from app.core.auth import VisitorClaims, require_visitor_session
 from app.core.config import Settings, get_settings
 from app.core.db import get_db
+from app.services.business_profile import (
+    booking_on,
+    location_point,
+    normalize_business_type,
+    products_on,
+)
 from app.core.models import (
     Appointment,
     AppointmentStatus,
@@ -72,6 +80,26 @@ class PublicBusinessProfile(BaseModel):
     timezone: str
     working_hours: dict[str, Any] = Field(default_factory=dict)
     welcome_message: str
+    business_type: str = "services"
+    booking_enabled: bool = True
+    products_enabled: bool = False
+    website_url: str | None = None
+    location: dict[str, Any] | None = None
+
+
+def _welcome_message(tenant: Tenant) -> str:
+    name = tenant.business_name
+    booking = booking_on(tenant)
+    if products_on(tenant) and not booking:
+        return f"Hi! Welcome to {name}. Ask about our products, prices, or where to find us."
+    if products_on(tenant):
+        return f"Hi! Welcome to {name}. Ask about our menu or products, prices, or book a visit."
+    if booking:
+        return (
+            f"Hi! Welcome to {name}. Ask about services, verified prices, "
+            "or book an appointment in English, Hindi, or Marathi."
+        )
+    return f"Hi! Welcome to {name}. Ask us anything about our business."
 
 
 class PublicCitationItem(BaseModel):
@@ -87,6 +115,7 @@ class PublicChatMessageItem(BaseModel):
     content: str
     sender: str = "customer"  # "customer" | "ai" | "owner"
     cited_sources: list[PublicCitationItem] = Field(default_factory=list)
+    attachments: list[ChatAttachment] = Field(default_factory=list)
     created_at: datetime | None = None
 
 
@@ -246,6 +275,7 @@ async def _list_public_messages(
                     else "ai"
                 ),
                 cited_sources=cited,
+                attachments=parse_attachments(getattr(m, "attachments", None)),
                 created_at=m.created_at,
             )
         )
@@ -297,9 +327,15 @@ async def get_public_business_profile(
         business_category=tenant.business_category,
         timezone=tenant.timezone,
         working_hours=tenant.working_hours or {},
-        welcome_message=(
-            f"Hi! Welcome to {tenant.business_name}. Ask about services, verified prices, "
-            "or book an appointment in English, Hindi, or Marathi."
+        welcome_message=_welcome_message(tenant),
+        business_type=normalize_business_type(getattr(tenant, "business_type", None)),
+        booking_enabled=booking_on(tenant),
+        products_enabled=products_on(tenant),
+        website_url=getattr(tenant, "website_url", None),
+        location=(
+            {"latitude": point[0], "longitude": point[1], "address": tenant.address}
+            if (point := location_point(tenant))
+            else None
         ),
     )
 
