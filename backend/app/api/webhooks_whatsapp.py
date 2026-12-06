@@ -90,6 +90,34 @@ async def _load_recent_history(
     return turns
 
 
+def _log_status_events(payload: dict[str, Any]) -> None:
+    """Log Meta delivery status events (sent/delivered/read/failed) with error codes."""
+    for entry in payload.get("entry") or []:
+        for change in entry.get("changes") or []:
+            for st in (change.get("value") or {}).get("statuses") or []:
+                recipient = str(st.get("recipient_id") or "")
+                masked = f"***{recipient[-4:]}" if recipient else "?"
+                errors = st.get("errors") or []
+                if errors:
+                    logger.warning(
+                        "WhatsApp status FAILED wamid=%s to=%s status=%s errors=%s",
+                        st.get("id"),
+                        masked,
+                        st.get("status"),
+                        [
+                            {"code": e.get("code"), "title": e.get("title"), "msg": e.get("message")}
+                            for e in errors
+                        ],
+                    )
+                else:
+                    logger.info(
+                        "WhatsApp status wamid=%s to=%s status=%s",
+                        st.get("id"),
+                        masked,
+                        st.get("status"),
+                    )
+
+
 @router.post("")
 async def receive_whatsapp_webhook(
     request: Request,
@@ -117,6 +145,7 @@ async def receive_whatsapp_webhook(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON payload."
         ) from exc
 
+    _log_status_events(payload)
     inbound_messages = parse_webhook_messages(payload)
     processed = 0
     deduplicated = 0
