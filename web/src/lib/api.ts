@@ -1,3 +1,4 @@
+import type { PlanTier } from "./plans";
 // Empty = same origin; next.config.ts rewrites /api/* to BACKEND_URL.
 export const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "";
 
@@ -84,6 +85,9 @@ export interface DashboardStats {
   reminders_sent?: number;
   followups_used?: number;
   followup_limit?: number | null;
+  replies_used?: number;
+  reply_limit?: number;
+  addon_pack_replies?: number;
 }
 
 export interface AuthTokenResponse {
@@ -596,7 +600,7 @@ export const api = {
 
   selectPlan: (
     tenantId: string,
-    payload: { provider: "razorpay" | "dodo"; plan_tier: "starter" | "pro" }
+    payload: { provider: "razorpay" | "dodo"; plan_tier: PlanTier }
   ) =>
     request<{
       billing_provider: string;

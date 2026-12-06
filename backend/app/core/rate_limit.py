@@ -10,11 +10,11 @@ from collections import deque
 from datetime import UTC, datetime
 
 from fastapi import HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.core.models import Message, Tenant
+from app.core.models import Message, MessageDirection, Tenant
 
 
 class SlidingWindowRateLimiter:
@@ -106,6 +106,39 @@ async def check_monthly_token_cap(
     rows = (await db.execute(stmt)).scalars().all()
     used = sum(_extract_message_tokens(m.token_usage) for m in rows)
     return used < cap, used, cap
+
+
+# Messages written by these senders do not consume the owner's AI-reply allowance.
+NON_AI_REPLY_AGENTS: tuple[str, ...] = ("owner", "4_chaser", "quota", "reminder", "6_digest")
+
+
+async def count_ai_replies_this_month(
+    db: AsyncSession, tenant_id: uuid.UUID, now: datetime | None = None
+) -> int:
+    """AI-written replies (outbound or draft) sent by this tenant in the current UTC month."""
+    current = (now or datetime.now(UTC)).astimezone(UTC)
+    month_start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    stmt = select(func.count()).select_from(Message).where(
+        Message.tenant_id == tenant_id,
+        Message.direction.in_((MessageDirection.OUTBOUND, MessageDirection.DRAFT)),
+        Message.agent_name.is_not(None),
+        Message.agent_name.not_in(NON_AI_REPLY_AGENTS),
+        Message.created_at >= month_start,
+    )
+    return int((await db.execute(stmt)).scalar_one() or 0)
+
+
+async def reply_usage(db: AsyncSession, tenant: Tenant) -> tuple[int, int]:
+    """Return ``(used, limit)`` AI replies for the current month, add-on included."""
+    from app.services.billing import reply_limit_for
+
+    used = await count_ai_replies_this_month(db, tenant.id)
+    return used, reply_limit_for(tenant)
+
+
+async def reply_allowance_ok(db: AsyncSession, tenant: Tenant) -> bool:
+    used, limit = await reply_usage(db, tenant)
+    return used < limit
 
 
 def enforce_request_rate_limit(

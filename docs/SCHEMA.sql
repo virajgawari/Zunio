@@ -123,6 +123,8 @@ ALTER TABLE tenants ADD COLUMN IF NOT EXISTS service_catalog JSONB NOT NULL DEFA
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS capacity INTEGER NOT NULL DEFAULT 1;
 -- Off-topic gate: consecutive chit-chat strikes before the AI goes silent (0 = gate off)
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS offtopic_limit INTEGER NOT NULL DEFAULT 3;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS addon_replies INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS addon_month TEXT;
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_tenants_capacity') THEN

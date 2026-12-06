@@ -27,3 +27,24 @@ def _no_usage_events_in_real_db(monkeypatch: pytest.MonkeyPatch) -> None:
 
     for name in _MODULES:
         monkeypatch.setattr(f"{name}.record_usage", _noop)
+
+
+@pytest.fixture(autouse=True)
+def _no_quota_query_in_fake_sessions(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    """Orchestrator tests use fake sessions that can't run the monthly reply COUNT.
+
+    Default to 0 replies used; mark a test `@pytest.mark.real_quota` to exercise the real query.
+    """
+    if request.node.get_closest_marker("real_quota"):
+        return
+
+    async def _zero(*args: object, **kwargs: object) -> int:
+        return 0
+
+    monkeypatch.setattr("app.core.rate_limit.count_ai_replies_this_month", _zero)
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line("markers", "real_quota: use the real reply-count query")

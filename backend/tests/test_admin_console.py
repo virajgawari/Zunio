@@ -161,7 +161,7 @@ def test_plan_patch_validates_and_audits() -> None:
         headers=ADMIN,
     )
     assert r.status_code == 200, r.text
-    assert (t.plan_tier, t.monthly_token_cap, t.plan_status) == ("pro", 900000, PlanStatus.TRIAL)
+    assert (t.plan_tier, t.monthly_token_cap, t.plan_status) == ("growth", 900000, PlanStatus.TRIAL)
     audit = [o for o in db.added if isinstance(o, AdminAuditLog)][-1]
     assert audit.action == "change_plan" and audit.details["before"]["plan_tier"] == "starter"
 

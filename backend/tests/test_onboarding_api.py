@@ -204,8 +204,10 @@ class _InMemoryOnboardingDB:
         return _FakeResult([])
 
 
-def _fake_settings() -> Settings:
+def _fake_settings(*, integrations: bool = True) -> Settings:
     return Settings(
+        gcal_enabled=integrations,
+        whatsapp_enabled=integrations,
         google_client_id="test-google-client-id",
         google_client_secret="test-google-secret",
         google_redirect_uri="http://localhost:8000/api/onboarding/gcal/callback",
@@ -219,8 +221,8 @@ async def _fake_embed(texts: list[str]) -> list[list[float]]:
     return [[0.01] * 768 for _ in texts]
 
 
-def _build_client(db: _InMemoryOnboardingDB) -> TestClient:
-    settings = _fake_settings()
+def _build_client(db: _InMemoryOnboardingDB, *, integrations: bool = True) -> TestClient:
+    settings = _fake_settings(integrations=integrations)
     app = create_app()
 
     async def _override_db():
@@ -366,9 +368,9 @@ def test_gcal_oauth_start_and_callback_encrypts_tokens() -> None:
     assert decrypt_token(stored.gcal_refresh_token, _fake_settings()) == "gcal-refresh-auth123"
 
 
-def test_gcal_oauth_is_pro_only() -> None:
+def test_gcal_and_whatsapp_return_403_while_coming_soon() -> None:
     db = _InMemoryOnboardingDB()
-    client = _build_client(db)
+    client = _build_client(db, integrations=False)
     tid = client.post(
         "/api/onboarding/tenants",
         json={
@@ -380,13 +382,15 @@ def test_gcal_oauth_is_pro_only() -> None:
     ).json()["id"]
     assert db.tenants[0].plan_tier == "starter"
 
-    start_res = client.get(f"/api/onboarding/gcal/start?tenant_id={tid}")
-    assert start_res.status_code == 402
-    assert "Pro feature" in start_res.json()["detail"]
-
+    assert client.get(f"/api/onboarding/gcal/start?tenant_id={tid}").status_code == 403
     cb_res = client.get(f"/api/onboarding/gcal/callback?code=auth123&state={tid}")
-    assert cb_res.status_code == 402
+    assert cb_res.status_code == 403
     assert db.tenants[0].gcal_access_token is None
+    wa = client.post(
+        f"/api/onboarding/tenants/{tid}/whatsapp/connect",
+        json={"access_token": "t", "waba_id": "w", "phone_number_id": "p"},
+    )
+    assert wa.status_code == 403
 
 
 def test_tenant_has_feature_by_tier() -> None:
@@ -394,8 +398,9 @@ def test_tenant_has_feature_by_tier() -> None:
 
     from app.services.billing import tenant_has_feature
 
-    assert tenant_has_feature(SimpleNamespace(plan_tier="pro"), "gcal_sync") is True
-    assert tenant_has_feature(SimpleNamespace(plan_tier="starter"), "gcal_sync") is False
+    assert tenant_has_feature(SimpleNamespace(plan_tier="pro"), "owner_reports") is True
+    assert tenant_has_feature(SimpleNamespace(plan_tier="growth"), "owner_reports") is True
+    assert tenant_has_feature(SimpleNamespace(plan_tier="starter"), "owner_reports") is False
     assert tenant_has_feature(SimpleNamespace(plan_tier="starter"), "whatsapp") is True
 
 
@@ -430,6 +435,50 @@ def test_whatsapp_v4_connect_encrypts_token() -> None:
     assert stored.whatsapp_access_token is not None
     assert stored.whatsapp_access_token != "wa-live-token-xyz"
     assert decrypt_token(stored.whatsapp_access_token, _fake_settings()) == "wa-live-token-xyz"
+
+
+def test_whatsapp_manual_token_subscribes_waba_webhook() -> None:
+    db = _InMemoryOnboardingDB()
+    client = _build_client(db)
+    tid = client.post(
+        "/api/onboarding/tenants",
+        json={
+            "business_name": "Manual Clinic",
+            "owner_name": "Dr. Manual",
+            "owner_email": "manual@clinic.in",
+            "owner_whatsapp_phone": "+919820055555",
+        },
+    ).json()["id"]
+
+    res = client.post(
+        f"/api/onboarding/tenants/{tid}/whatsapp/connect",
+        json={
+            "access_token": "sys-user-token-abc",
+            "waba_id": "waba-manual-1",
+            "phone_number_id": "phone-manual-1",
+        },
+    )
+    assert res.status_code == 200
+    assert res.json()["subscribed_webhook"] is True
+    stored = db.tenants[0]
+    assert decrypt_token(stored.whatsapp_access_token, _fake_settings()) == "sys-user-token-abc"
+
+    # No waba_id -> still saves, no subscription attempted.
+    tid2 = client.post(
+        "/api/onboarding/tenants",
+        json={
+            "business_name": "Manual Clinic 2",
+            "owner_name": "Dr. Two",
+            "owner_email": "manual2@clinic.in",
+            "owner_whatsapp_phone": "+919820055556",
+        },
+    ).json()["id"]
+    res2 = client.post(
+        f"/api/onboarding/tenants/{tid2}/whatsapp/connect",
+        json={"access_token": "tok2", "phone_number_id": "phone-manual-2"},
+    )
+    assert res2.status_code == 200
+    assert res2.json()["subscribed_webhook"] is False
 
 
 def test_dashboard_mode_toggle_overview_and_tenant_isolated_lead_log() -> None:

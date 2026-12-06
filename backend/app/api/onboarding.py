@@ -26,7 +26,7 @@ from app.core.config import Settings, get_settings
 from app.core.db import get_db
 from app.core.models import AutomationMode, KnowledgeChunk, PlanStatus, Tenant
 from app.core.security import encrypt_token
-from app.services.billing import GCAL_PRO_MESSAGE, tenant_has_feature
+from app.services.billing import GCAL_PRO_MESSAGE
 from app.services.gcal import DEFAULT_WORKING_HOURS, GOOGLE_TOKEN_URL, tenant_capacity
 from app.services.ingestion import (
     EmbedFn,
@@ -706,17 +706,19 @@ async def replace_tenant_knowledge(
     )
 
 
+def _require_gcal_enabled(settings: Settings) -> None:
+    if not settings.gcal_enabled:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=GCAL_PRO_MESSAGE)
+
+
 @router.get("/gcal/start", response_model=GCalStartResponse)
 async def start_gcal_oauth(
     tenant_id: uuid.UUID = Query(...),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> GCalStartResponse:
-    gcal_tenant = await _get_tenant_or_404(db, tenant_id)
-    if not tenant_has_feature(gcal_tenant, "gcal_sync"):
-        raise HTTPException(
-            status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=GCAL_PRO_MESSAGE
-        )
+    _require_gcal_enabled(settings)
+    await _get_tenant_or_404(db, tenant_id)
     state = str(tenant_id)
     params = {
         "client_id": settings.google_client_id or "CONFIGURE_GOOGLE_CLIENT_ID",
@@ -758,11 +760,8 @@ async def gcal_oauth_callback(
             detail="Invalid OAuth state (expected tenant UUID).",
         ) from exc
 
+    _require_gcal_enabled(settings)
     tenant = await _get_tenant_or_404(db, tenant_id)
-    if not tenant_has_feature(tenant, "gcal_sync"):
-        raise HTTPException(
-            status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=GCAL_PRO_MESSAGE
-        )
     token_data = await exchange_fn(code, settings)
     access_token = str(token_data.get("access_token") or "").strip()
     refresh_token = str(token_data.get("refresh_token") or "").strip()
@@ -797,6 +796,10 @@ async def connect_whatsapp_v4(
     wa_client: WhatsAppCloudClient = Depends(get_whatsapp_client),
     _auth: AuthClaims | None = Depends(require_tenant_owner),
 ) -> WhatsAppConnectResponse:
+    if not settings.whatsapp_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="WhatsApp connection is coming soon."
+        )
     tenant = await _get_tenant_or_404(db, tenant_id)
 
     subscribed = False
@@ -822,6 +825,15 @@ async def connect_whatsapp_v4(
         subscribed = signup.subscribed_webhook
     elif payload.access_token:
         raw_token = payload.access_token.strip()
+        if waba_id and waba_id.strip():
+            # Manual path: subscribe our app to the WABA so inbound messages reach the webhook.
+            # Best effort: bad/limited tokens still save so the owner can fix it in Meta later.
+            try:
+                subscribed = await wa_client.subscribe_waba(
+                    waba_id=waba_id.strip(), access_token=raw_token
+                )
+            except WhatsAppAPIError:
+                subscribed = False
     else:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

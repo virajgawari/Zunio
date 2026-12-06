@@ -63,6 +63,10 @@ class Settings(BaseSettings):
     openrouter_fast_model: str = "google/gemma-3-27b-it:free"
     openrouter_reasoning_model: str = "meta-llama/llama-3.3-70b-instruct"
 
+    # "Coming soon" switches: the code stays, the endpoints return 403 until enabled.
+    whatsapp_enabled: bool = False
+    gcal_enabled: bool = False
+
     # Meta WhatsApp Cloud API (Embedded Signup v4)
     whatsapp_api_version: str = "v22.0"
     whatsapp_app_id: str = ""

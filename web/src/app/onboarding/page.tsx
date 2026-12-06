@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { QrReceptionKit } from "@/components/QrReceptionKit";
-import { PLANS } from "@/lib/plans";
+import { PLANS, type PlanTier } from "@/lib/plans";
+import { GCAL_COMING_SOON, WHATSAPP_COMING_SOON } from "@/lib/features";
 import {
   api,
   ApiError,
@@ -71,8 +72,8 @@ const INTAKE_RULE_PRESETS: ReadonlyArray<{ label: string; rule: ServiceIntakeRul
 const STEPS = [
   { id: 1, num: "1", title: "Business Details", subtitle: "Name & open hours" },
   { id: 2, num: "2", title: "Prices & FAQs", subtitle: "Rate card & QR code" },
-  { id: 3, num: "3", title: "Choose Plan", subtitle: "Starter or Pro" },
-  { id: 4, num: "4", title: "Connect Apps", subtitle: "WhatsApp & Calendar" },
+  { id: 3, num: "3", title: "Choose Plan", subtitle: "Pick a reply allowance" },
+  { id: 4, num: "4", title: "Connect Apps", subtitle: WHATSAPP_COMING_SOON && GCAL_COMING_SOON ? "Coming soon" : "WhatsApp & Calendar" },
 ] as const;
 
 const DEFAULT_HOURS: Record<string, string[]> = {
@@ -135,7 +136,7 @@ export default function OnboardingPage() {
   const [waSignupBusy, setWaSignupBusy] = useState(false);
   const [waToken, setWaToken] = useState("");
   const [billingRegion, setBillingRegion] = useState<"razorpay" | "dodo">("razorpay");
-  const [planTier, setPlanTier] = useState<"starter" | "pro">("starter");
+  const [planTier, setPlanTier] = useState<PlanTier>("starter");
   const [planMessage, setPlanMessage] = useState<string | null>(null);
 
   // A logged-in vendor resumes their own workspace; only admins get the tenant picker.
@@ -774,7 +775,7 @@ export default function OnboardingPage() {
 
               <label className="block">
                 <span className="text-xs font-medium text-[#3D3833]">
-                  Your WhatsApp / Mobile Number
+                  Your mobile number (for alerts)
                 </span>
                 <input
                   required
@@ -1315,8 +1316,8 @@ export default function OnboardingPage() {
               </span>
               <h2 className="font-display mt-2 text-xl font-semibold text-[#1F1C18]">Choose your plan</h2>
               <p className="mt-1 text-sm text-[#6B645C]">
-                Both plans include WhatsApp. Pro adds Google Calendar sync, unlimited conversations and
-                follow-ups. You can change plans any time.
+                Plans differ by how many AI replies you get each month. Need more? Add 1,000 extra
+                replies any time. You can change plans whenever you like.
               </p>
             </div>
 
@@ -1338,7 +1339,7 @@ export default function OnboardingPage() {
               </div>
             </div>
 
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-4 sm:grid-cols-3">
               {PLANS.map((p) => {
                 const selected = planTier === p.tier;
                 return (
@@ -1416,6 +1417,26 @@ export default function OnboardingPage() {
               </p>
             </div>
 
+            {WHATSAPP_COMING_SOON && GCAL_COMING_SOON && (
+              <div className="grid gap-4 sm:grid-cols-2" data-testid="connect-coming-soon">
+                {[
+                  ["WhatsApp", "Connect your business number so the AI answers customers on WhatsApp."],
+                  ["Google Calendar", "Sync bookings and block busy times automatically."],
+                ].map(([name, desc]) => (
+                  <div key={name} className="card-elevated rounded-2xl border border-[#E6DFD5] bg-white p-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <p className="text-sm font-semibold text-[#1F1C18]">{name}</p>
+                      <span className="rounded-full bg-[#EFEAE2] px-2.5 py-0.5 text-[11px] font-semibold text-[#6B645C]">
+                        Coming soon
+                      </span>
+                    </div>
+                    <p className="mt-2 text-xs text-[#6B645C]">{desc}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {!(WHATSAPP_COMING_SOON && GCAL_COMING_SOON) && (
             <div className="grid gap-4 lg:grid-cols-2">
               <div
                 data-testid="connect-whatsapp-card"
@@ -1544,7 +1565,7 @@ export default function OnboardingPage() {
                 <div className="flex items-center justify-between gap-3 bg-[#EFEAE2] px-4 py-3 text-[#1F1C18]">
                   <p className="text-sm font-semibold">Google Calendar</p>
                   <span className="rounded-full bg-[#1B4332] px-2.5 py-0.5 text-[11px] font-semibold text-white">
-                    Pro
+                    Growth+
                   </span>
                 </div>
                 <div className="space-y-3 p-4">
@@ -1581,24 +1602,25 @@ export default function OnboardingPage() {
                       className="space-y-2 rounded-xl border border-dashed border-[#C9BFB1] bg-[#FBF8F3] p-3"
                     >
                       <p className="text-xs text-[#3D3833]">
-                        🔒 Calendar sync is included in the Pro plan.
+                        🔒 Calendar sync is included in Growth and above.
                       </p>
                       <button
                         type="button"
                         data-testid="upgrade-to-pro"
                         onClick={() => {
-                          setPlanTier("pro");
+                          setPlanTier("growth");
                           setStep(3);
                         }}
                         className="rounded-xl bg-[#1B4332] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#143326]"
                       >
-                        Upgrade to Pro
+                        Upgrade to Growth
                       </button>
                     </div>
                   )}
                 </div>
               </div>
             </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#EFEAE2] pt-4">
               <button

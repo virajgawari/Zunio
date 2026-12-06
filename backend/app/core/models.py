@@ -128,6 +128,9 @@ class Tenant(Base):
     billing_customer_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     billing_subscription_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     plan_tier: Mapped[str] = mapped_column(Text, nullable=False, default="starter")
+    # Extra AI replies bought for one month (addon_month = "YYYY-MM"); expires at month end.
+    addon_replies: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    addon_month: Mapped[str | None] = mapped_column(Text, nullable=True)
     plan_status: Mapped[PlanStatus] = mapped_column(
         SAEnum(
             PlanStatus,

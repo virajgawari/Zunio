@@ -25,7 +25,7 @@ export default function PricingPreview() {
           ))}
         </div>
       </div>
-      <div className="mt-8 grid gap-5 md:grid-cols-2">
+      <div className="mt-8 grid gap-5 md:grid-cols-3">
         {PLANS.map((p) => (
           <motion.div
             key={p.tier}

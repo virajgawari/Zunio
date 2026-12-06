@@ -463,8 +463,9 @@ function DashboardContent() {
             </dl>
 
             <UpgradeBanner
-              used={overview.stats.followups_used ?? 0}
-              limit={overview.stats.followup_limit}
+              used={overview.stats.replies_used ?? 0}
+              limit={overview.stats.reply_limit}
+              addonReplies={overview.stats.addon_pack_replies || undefined}
               tenantId={selectedTenantId}
             />
 

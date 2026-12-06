@@ -193,6 +193,16 @@ class WhatsAppCloudClient:
         messages = res.get("messages") or []
         return str(messages[0]["id"]) if messages and "id" in messages[0] else None
 
+    async def subscribe_waba(self, *, waba_id: str, access_token: str) -> bool:
+        """Subscribe this app to a WABA so its inbound messages reach our webhook."""
+        sub_url = f"{GRAPH_API_BASE}/{self.settings.whatsapp_api_version}/{waba_id}/subscribed_apps"
+        sub_res = await self._request(
+            "POST",
+            sub_url,
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+        return bool(sub_res.get("success", True))
+
     async def exchange_embedded_signup_code(
         self,
         *,
@@ -215,15 +225,7 @@ class WhatsAppCloudClient:
 
         subscribed = False
         if waba_id:
-            sub_url = (
-                f"{GRAPH_API_BASE}/{self.settings.whatsapp_api_version}/{waba_id}/subscribed_apps"
-            )
-            sub_res = await self._request(
-                "POST",
-                sub_url,
-                headers={"Authorization": f"Bearer {access_token}"},
-            )
-            subscribed = bool(sub_res.get("success", True))
+            subscribed = await self.subscribe_waba(waba_id=waba_id, access_token=access_token)
 
         return EmbeddedSignupResult(
             access_token=access_token,

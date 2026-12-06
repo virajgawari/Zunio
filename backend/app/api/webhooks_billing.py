@@ -15,8 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings, get_settings
 from app.core.db import get_db
 from app.core.models import PlanStatus, Tenant
+from app.core.auth import AuthClaims, require_tenant_owner
 from app.services.billing import (
+    ADDON_PACK,
     PLAN_CATALOG,
+    normalize_tier,
     apply_billing_event,
     verify_dodo_signature,
     verify_razorpay_signature,
@@ -27,7 +30,7 @@ router = APIRouter(tags=["billing"])
 
 class SelectPlanRequest(BaseModel):
     provider: Literal["razorpay", "dodo"]
-    plan_tier: Literal["starter", "pro"]
+    plan_tier: Literal["starter", "growth", "business", "pro"]
 
 
 class SelectPlanResponse(BaseModel):
@@ -56,7 +59,7 @@ async def select_tenant_plan(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found.")
 
     tenant.billing_provider = payload.provider
-    tenant.plan_tier = payload.plan_tier
+    tenant.plan_tier = normalize_tier(payload.plan_tier)
     if tenant.plan_status != PlanStatus.ACTIVE:
         tenant.plan_status = PlanStatus.TRIAL
         tenant.trial_ends_at = datetime.now(UTC) + timedelta(days=7)
@@ -64,9 +67,9 @@ async def select_tenant_plan(
     await db.commit()
 
     hint = (
-        "Razorpay ₹1 UPI AutoPay mandate ready (7-day trial -> ₹999/₹2,499/mo)."
+        "Razorpay ₹1 UPI AutoPay mandate ready (7-day trial -> ₹999/₹2,499/₹4,999 per month)."
         if payload.provider == "razorpay"
-        else "Dodo Payments Global MoR subscription ready (7-day trial -> $39/$89/mo)."
+        else "Dodo Payments Global MoR subscription ready (7-day trial -> $19/$49/$99 per month)."
     )
     return SelectPlanResponse(
         tenant_id=tenant.id,
@@ -75,6 +78,36 @@ async def select_tenant_plan(
         plan_status=tenant.plan_status,
         trial_ends_at=tenant.trial_ends_at,
         checkout_hint=hint,
+    )
+
+
+class AddonResponse(BaseModel):
+    tenant_id: uuid.UUID
+    replies: int
+    price_inr: int
+    price_usd: int
+    checkout_hint: str
+
+
+@router.post("/api/billing/tenants/{tenant_id}/addon", response_model=AddonResponse)
+async def buy_reply_addon(
+    tenant_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    _claims: AuthClaims | None = Depends(require_tenant_owner),
+) -> AddonResponse:
+    """Checkout hint for the +1,000 replies pack (credited on payment confirmation or by an admin)."""
+    res = await db.execute(select(Tenant).where(Tenant.id == tenant_id))
+    if res.scalar_one_or_none() is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found.")
+    return AddonResponse(
+        tenant_id=tenant_id,
+        replies=ADDON_PACK["replies"],
+        price_inr=ADDON_PACK["inr"],
+        price_usd=ADDON_PACK["usd"],
+        checkout_hint=(
+            f"+{ADDON_PACK['replies']:,} AI replies for ₹{ADDON_PACK['inr']} / ${ADDON_PACK['usd']}, "
+            "valid until the end of this month. Contact support to activate."
+        ),
     )
 
 
@@ -113,7 +146,7 @@ async def razorpay_webhook(
         tenant_id_str=notes.get("tenant_id"),
         subscription_id=sub_entity.get("id"),
         customer_id=sub_entity.get("customer_id"),
-        plan_tier=notes.get("plan_tier"),
+        plan_tier=normalize_tier(notes["plan_tier"]) if notes.get("plan_tier") else None,
     )
     return {
         "status": "processed" if result.matched else "ignored",
@@ -168,7 +201,7 @@ async def dodo_webhook(
         tenant_id_str=metadata.get("tenant_id"),
         subscription_id=data.get("subscription_id") or data.get("id"),
         customer_id=(data.get("customer") or {}).get("customer_id") or data.get("customer_id"),
-        plan_tier=metadata.get("plan_tier"),
+        plan_tier=normalize_tier(metadata["plan_tier"]) if metadata.get("plan_tier") else None,
     )
     return {
         "status": "processed" if result.matched else "ignored",

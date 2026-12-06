@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { TrustPage } from "@/components/TrustPage";
 import { SITE } from "@/lib/site";
-import { PLANS } from "@/lib/plans";
+import { ADDON, PLANS } from "@/lib/plans";
 
 export const metadata: Metadata = { title: `Pricing · ${SITE.productName}` };
 
@@ -12,12 +12,12 @@ export default function PricingPage() {
       title="Pricing"
       intro={
         <p>
-          Simple monthly plans. India: start with a ₹1 trial for 7 days via UPI AutoPay.
+          Simple monthly plans, priced by how many AI replies your business needs. India: start with a ₹1 trial for 7 days via UPI AutoPay.
           Outside India: a 7-day trial, billed in USD.
         </p>
       }
     >
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid gap-4 lg:grid-cols-3">
         {PLANS.map((p) => (
           <div
             key={p.tier}
@@ -47,30 +47,26 @@ export default function PricingPage() {
         ))}
       </div>
       <div
-        data-testid="pricing-meta-fees"
+        data-testid="pricing-addon"
         className="rounded-xl border border-[#E6DFD5] bg-[#FBF8F3] p-5 text-sm"
       >
-        <p className="font-semibold text-[#1F1C18]">About WhatsApp (Meta) fees</p>
-        <ul className="mt-2 list-disc space-y-1 pl-5">
-          <li>
-            You connect your <strong>own</strong> WhatsApp Business account, so Meta bills
-            you directly. We never mark it up or pass it through.
-          </li>
-          <li>
-            Replies to customers who message you first (within 24 hours) are free on
-            WhatsApp, so day-to-day booking chats cost nothing extra.
-          </li>
-          <li>
-            Messages you send first, such as appointment reminders, use WhatsApp templates and
-            may be charged by Meta per message. For these, Meta asks you to add a payment
-            method to your WhatsApp Business account.
-          </li>
-        </ul>
+        <p className="font-semibold text-[#1F1C18]">Need more replies this month?</p>
+        <p className="mt-1">
+          Add <strong>{ADDON.replies.toLocaleString("en-IN")} extra AI replies for {ADDON.inr}</strong>{" "}
+          (or {ADDON.usd} outside India). They last until the end of the month. If you ever run out,
+          customers are politely pointed to call you, so nobody is left hanging.
+        </p>
         <p className="mt-2 text-xs text-[#7A7268]">
-          Meta&apos;s rates vary by country and change over time; see Meta&apos;s current WhatsApp
-          Business pricing.
+          An AI reply is one message our assistant writes to a customer. Messages you type yourself
+          are always free.
         </p>
       </div>
+      <p data-testid="pricing-coming-soon" className="text-sm text-[#3D3832]">
+        <span className="mr-2 rounded-full bg-[#EFEAE2] px-2 py-0.5 text-[11px] font-semibold text-[#6B645C]">
+          Coming soon
+        </span>
+        WhatsApp inbox and Google Calendar sync.
+      </p>
       <p className="text-xs text-[#7A7268]">
         Prices exclude GST, which is added where applicable. Cancel any time.
       </p>

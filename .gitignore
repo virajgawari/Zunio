@@ -37,3 +37,4 @@ web/.next-build/
 .playwright-mcp/
 *.tsbuildinfo
 
+web/.next-b/

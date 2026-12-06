@@ -7,8 +7,8 @@ const FEATURES = [
   { i: "अ", t: "Local language fluent", d: "English, Hindi, Marathi and Hinglish, no setup." },
   { i: "◷", t: "After-hours bookings", d: "Late-night enquiries turn into confirmed slots." },
   { i: "↻", t: "Automatic follow-ups", d: "Nudges customers who go quiet, so fewer leads slip away." },
-  { i: "☰", t: "Owner digest", d: "A daily WhatsApp summary and a weekly bookings report (Pro)." },
-  { i: "▦", t: "Calendar sync", d: "Google Calendar keeps open slots accurate (Pro)." },
+  { i: "☰", t: "Owner digest", d: "A daily WhatsApp summary and a weekly bookings report (Growth and above)." },
+  { i: "▦", t: "Calendar sync", d: "Google Calendar sync is coming soon." },
 ];
 
 function Card({ f, idx }: { f: (typeof FEATURES)[number]; idx: number }) {

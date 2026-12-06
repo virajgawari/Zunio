@@ -18,74 +18,102 @@ from app.core.state_machine import is_billing_active
 
 BillingProvider = Literal["razorpay", "dodo"]
 
-PLAN_CATALOG: dict[str, list[dict[str, Any]]] = {
-    "razorpay": [
-        {
-            "provider": "razorpay",
-            "tier": "starter",
-            "name": "Starter (India)",
-            "currency": "INR",
-            "monthly_amount": 999,
-            "trial_amount": 1,
-            "trial_days": 7,
-            "summary": "₹1 UPI AutoPay 7-day trial, then ₹999/mo. Up to 1,000 WhatsApp conversations/mo, 50 follow-ups/mo.",
-        },
-        {
-            "provider": "razorpay",
-            "tier": "pro",
-            "name": "Pro (India)",
-            "currency": "INR",
-            "monthly_amount": 2499,
-            "trial_amount": 1,
-            "trial_days": 7,
-            "summary": "₹1 UPI AutoPay 7-day trial, then ₹2,499/mo. Unlimited leads and follow-ups (fair use), calendar sync, daily digest & ROI report.",
-        },
-    ],
-    "dodo": [
-        {
-            "provider": "dodo",
-            "tier": "starter",
-            "name": "Starter (Global)",
-            "currency": "USD",
-            "monthly_amount": 39,
-            "trial_amount": 0,
-            "trial_days": 7,
-            "summary": "7-day trial, then $39/mo via Dodo Payments MoR.",
-        },
-        {
-            "provider": "dodo",
-            "tier": "pro",
-            "name": "Pro (Global)",
-            "currency": "USD",
-            "monthly_amount": 89,
-            "trial_amount": 0,
-            "trial_days": 7,
-            "summary": "7-day trial, then $89/mo via Dodo Payments MoR. Unlimited leads & calendar sync.",
-        },
-    ],
+# Monthly AI-reply allowance per tier (an "AI reply" = one outbound message written by the agents).
+# Mirrored by hand in web/src/lib/plans.ts - keep both in sync in the same commit.
+TIER_REPLY_LIMITS: dict[str, int] = {"starter": 1500, "growth": 5000, "business": 12000}
+
+# Optional extra replies, valid until the end of the current UTC month (no rollover).
+ADDON_PACK: dict[str, int] = {"replies": 1000, "inr": 299, "usd": 5}
+
+_TIER_PRICES: dict[str, dict[str, int]] = {
+    "starter": {"INR": 999, "USD": 19},
+    "growth": {"INR": 2499, "USD": 49},
+    "business": {"INR": 4999, "USD": 99},
+}
+_TIER_LABELS = {"starter": "Starter", "growth": "Growth", "business": "Business"}
+_TIER_BLURBS = {
+    "starter": "website chat, booking link & QR, 50 follow-ups/mo.",
+    "growth": "website chat, booking link & QR, unlimited follow-ups, weekly owner report.",
+    "business": "everything in Growth for high-volume businesses.",
 }
 
-# Features that need the Pro tier. Single source of truth (web mirrors it in lib/plans.ts).
-PRO_FEATURES: frozenset[str] = frozenset({"gcal_sync", "owner_reports"})
 
-# Starter gets a taste of automatic follow-ups; Pro is unlimited. Mirrored in web/src/lib/plans.ts.
+def normalize_tier(tier: str | None) -> str:
+    """Map stored/legacy tier names onto the current catalog ('pro' -> 'growth')."""
+    value = (tier or "starter").strip().lower()
+    if value == "pro":
+        return "growth"
+    return value if value in TIER_REPLY_LIMITS else "starter"
+
+
+def _catalog_entry(provider: BillingProvider, tier: str) -> dict[str, Any]:
+    inr = provider == "razorpay"
+    cur = "INR" if inr else "USD"
+    amount = _TIER_PRICES[tier][cur]
+    limit = f"{TIER_REPLY_LIMITS[tier]:,}"
+    shown = f"₹{amount:,}" if inr else f"${amount}"
+    lead = "₹1 UPI AutoPay 7-day trial, then" if inr else "7-day trial, then"
+    return {
+        "provider": provider,
+        "tier": tier,
+        "name": f"{_TIER_LABELS[tier]} ({'India' if inr else 'Global'})",
+        "currency": cur,
+        "monthly_amount": amount,
+        "trial_amount": 1 if inr else 0,
+        "trial_days": 7,
+        "monthly_replies": TIER_REPLY_LIMITS[tier],
+        "summary": f"{lead} {shown}/mo. {limit} AI replies/mo, {_TIER_BLURBS[tier]}",
+    }
+
+
+PLAN_CATALOG: dict[str, list[dict[str, Any]]] = {
+    provider: [_catalog_entry(provider, tier) for tier in TIER_REPLY_LIMITS]
+    for provider in ("razorpay", "dodo")
+}
+
+# Features that need Growth or above. Single source of truth (web mirrors it in lib/plans.ts).
+PRO_FEATURES: frozenset[str] = frozenset({"owner_reports"})
+
+# Starter gets a taste of automatic follow-ups; higher tiers are unlimited.
 STARTER_FOLLOWUP_LIMIT = 50
 
-GCAL_PRO_MESSAGE = "Google Calendar sync is a Pro feature. Upgrade to Pro to connect."
+GCAL_PRO_MESSAGE = "Google Calendar sync is coming soon."
 
 
 def tenant_has_feature(tenant: Tenant, feature: str) -> bool:
     """True when the tenant's plan tier includes ``feature``."""
     if feature in PRO_FEATURES:
-        return (tenant.plan_tier or "starter").lower() == "pro"
+        return normalize_tier(tenant.plan_tier) != "starter"
     return True
 
 
 def followup_limit_for(tenant: Tenant) -> int | None:
-    """Monthly automatic follow-up allowance; None means unlimited (Pro)."""
-    if (tenant.plan_tier or "starter").lower() == "pro":
+    """Monthly automatic follow-up allowance; None means unlimited."""
+    if normalize_tier(tenant.plan_tier) != "starter":
         return None
     return STARTER_FOLLOWUP_LIMIT
+
+
+def current_month_key(now: datetime | None = None) -> str:
+    return (now or datetime.now(UTC)).astimezone(UTC).strftime("%Y-%m")
+
+
+def reply_limit_for(tenant: Tenant, now: datetime | None = None) -> int:
+    """Plan allowance plus any add-on replies bought for the current month."""
+    base = TIER_REPLY_LIMITS[normalize_tier(tenant.plan_tier)]
+    addon = int(getattr(tenant, "addon_replies", 0) or 0)
+    if addon and getattr(tenant, "addon_month", None) == current_month_key(now):
+        base += addon
+    return base
+
+
+def credit_addon_replies(tenant: Tenant, packs: int = 1, now: datetime | None = None) -> int:
+    """Add ``packs`` x ADDON_PACK replies to this month's allowance; returns the new add-on total."""
+    month = current_month_key(now)
+    existing = int(tenant.addon_replies or 0) if tenant.addon_month == month else 0
+    tenant.addon_replies = existing + ADDON_PACK["replies"] * max(1, packs)
+    tenant.addon_month = month
+    return tenant.addon_replies
 
 
 async def followups_used_this_month(
@@ -291,9 +319,9 @@ def estimate_tenant_mrr_usd(tenant: Tenant) -> float:
     if tenant.plan_status != PlanStatus.ACTIVE:
         return 0.0
     if tenant.billing_provider == "dodo":
-        return 89.0 if tenant.plan_tier == "pro" else 39.0
+        return float(_TIER_PRICES[normalize_tier(tenant.plan_tier)]["USD"])
     # Razorpay INR converted at ~84 INR/USD for unified MRR display
-    inr = 2499.0 if tenant.plan_tier == "pro" else 999.0
+    inr = float(_TIER_PRICES[normalize_tier(tenant.plan_tier)]["INR"])
     return round(inr / 84.0, 2)
 
 
@@ -302,6 +330,6 @@ def estimate_tenant_mrr_inr(tenant: Tenant) -> float:
     if tenant.plan_status != PlanStatus.ACTIVE:
         return 0.0
     if tenant.billing_provider == "dodo":
-        usd = 89.0 if tenant.plan_tier == "pro" else 39.0
+        usd = float(_TIER_PRICES[normalize_tier(tenant.plan_tier)]["USD"])
         return round(usd * 84.0, 2)
-    return 2499.0 if tenant.plan_tier == "pro" else 999.0
+    return float(_TIER_PRICES[normalize_tier(tenant.plan_tier)]["INR"])

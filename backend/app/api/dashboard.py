@@ -23,7 +23,8 @@ from app.core.models import (
     Tenant,
 )
 from app.core.state_machine import transition_lead
-from app.services.billing import followup_limit_for, followups_used_this_month
+from app.core.rate_limit import reply_usage
+from app.services.billing import ADDON_PACK, followup_limit_for, followups_used_this_month
 from app.services.roi import compute_roi_stats
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
@@ -60,6 +61,9 @@ class DashboardStats(BaseModel):
     reminders_sent: int = 0
     followups_used: int = 0
     followup_limit: int | None = None
+    replies_used: int = 0
+    reply_limit: int = 0
+    addon_pack_replies: int = 0
 
 
 class DashboardOverviewResponse(BaseModel):
@@ -184,6 +188,8 @@ async def get_dashboard_overview(
         await followups_used_this_month(db, tenant_id) if followup_limit is not None else 0
     )
 
+    replies_used, reply_limit = await reply_usage(db, tenant)
+
     stats = DashboardStats(
         total_leads=len(leads),
         booked_leads=sum(1 for lead in leads if lead.state == LeadState.BOOKED),
@@ -211,6 +217,9 @@ async def get_dashboard_overview(
         reminders_sent=roi.reminders_sent,
         followups_used=followups_used,
         followup_limit=followup_limit,
+        replies_used=replies_used,
+        reply_limit=reply_limit,
+        addon_pack_replies=ADDON_PACK["replies"],
     )
     return DashboardOverviewResponse(tenant=serialize_tenant(tenant), stats=stats)
 

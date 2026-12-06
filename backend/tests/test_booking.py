@@ -292,14 +292,6 @@ def test_enforce_booking_hard_rules_blocks_invented_slot() -> None:
     assert enforced.newly_proposed_slots == [real_slot]
 
 
-@pytest.mark.asyncio
-async def test_downgraded_starter_tenant_treated_as_not_connected() -> None:
-    tenant = _make_tenant(connected=True, plan_tier="starter")
-    service = GoogleCalendarService()
-    with pytest.raises(CalendarNotConnectedError):
-        await service.find_available_slots(tenant)
-
-
 def test_slot_window_reaches_late_afternoon() -> None:
     """Regression: a 6-slot cap hid 5 PM slots; the booking window must expose them."""
     from datetime import datetime

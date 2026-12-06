@@ -41,6 +41,7 @@ from app.core.models import (
     Tenant,
 )
 from app.core.phone import effective_contact_phone
+from app.core.rate_limit import reply_allowance_ok
 from app.core.state_machine import assert_billing_active, is_ai_paused, transition_lead
 from app.services.gcal import (
     CalendarNotConnectedError,
@@ -73,12 +74,25 @@ OFFTOPIC_HANDOVER_REPLIES: dict[LanguageCode, str] = {
 }
 
 
-def _offtopic_reply(tenant: Tenant, language: LanguageCode) -> str:
+QUOTA_AGENT_NAME = "quota"
+QUOTA_HANDOVER_REPLIES: dict[str, str] = {
+    "en": "Our assistant is unavailable right now. Please contact {owner} directly and they will help you.",
+    "hi": "हमारा असिस्टेंट अभी उपलब्ध नहीं है। कृपया {owner} से सीधे संपर्क करें, वे आपकी मदद करेंगे।",
+    "mr": "आमचा असिस्टंट सध्या उपलब्ध नाही. कृपया {owner} यांच्याशी थेट संपर्क साधा, ते तुम्हाला मदत करतील.",
+    "hinglish": "Hamara assistant abhi available nahi hai. Kripya {owner} se seedhe contact karein, woh aapki madad karenge.",
+}
+
+
+def _owner_label(tenant: Tenant) -> str:
     owner = (tenant.owner_name or "").strip() or "the business owner"
     phone = (tenant.owner_whatsapp_phone or "").strip()
     if phone:
         owner = f"{owner} ({phone})"
-    return OFFTOPIC_HANDOVER_REPLIES[language].format(owner=owner)
+    return owner
+
+
+def _offtopic_reply(tenant: Tenant, language: LanguageCode) -> str:
+    return OFFTOPIC_HANDOVER_REPLIES[language].format(owner=_owner_label(tenant))
 
 
 def _update_offtopic_strikes(tenant: Tenant, lead: Lead, router_out: RouterOutput) -> bool:
@@ -203,6 +217,30 @@ async def _process_inbound_message_impl(
             reply_text=None,
             lead_state=lead.state,
             critic_verdict="skipped",
+        )
+
+    # 2b. Monthly AI-reply allowance: over the limit -> canned owner-contact reply, zero LLM calls.
+    if not await reply_allowance_ok(db, tenant):
+        language = lead.preferred_language if lead.preferred_language in OFFTOPIC_HANDOVER_REPLIES else "en"
+        reply = QUOTA_HANDOVER_REPLIES[language].format(owner=_owner_label(tenant))  # type: ignore[index]
+        msg = _record_outbound_message(
+            db,
+            tenant=tenant,
+            lead=lead,
+            content=reply,
+            agent_name=QUOTA_AGENT_NAME,
+            cited_chunk_ids=[],
+            critic_verdict="skipped",
+            token_usage={},
+        )
+        await db.flush()
+        return OrchestratorResult(
+            status="replied",
+            reply_text=reply,
+            lead_state=lead.state,
+            critic_verdict="skipped",
+            source_agent=QUOTA_AGENT_NAME,
+            outbound_message=msg,
         )
 
     now = datetime.now(timezone.utc)

@@ -36,11 +36,11 @@ from app.core.models import (
     Tenant,
     UsageEvent,
 )
-from app.services.billing import estimate_tenant_mrr_usd
+from app.services.billing import estimate_tenant_mrr_usd, normalize_tier
 
 router = APIRouter(prefix="/api/admin", tags=["admin-console"])
 
-_PLAN_TIERS = {"starter", "pro"}
+_PLAN_TIERS = {"starter", "growth", "business", "pro"}
 
 
 def _f(value: Any) -> float:
@@ -568,6 +568,7 @@ class PlanPatch(BaseModel):
     plan_status: PlanStatus | None = None
     trial_ends_at: datetime | None = None
     monthly_token_cap: int | None = Field(default=None, ge=1000, le=1_000_000_000)
+    grant_addon_packs: int | None = Field(default=None, ge=1, le=100)
 
 
 @router.patch("/tenants/{tenant_id}/plan", response_model=OkResponse)
@@ -582,8 +583,12 @@ async def patch_tenant_plan(
     if "plan_tier" in changes:
         tier = (changes["plan_tier"] or "").lower()
         if tier not in _PLAN_TIERS:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "plan_tier must be starter or pro.")
-        changes["plan_tier"] = tier
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "plan_tier must be starter, growth or business.")
+        changes["plan_tier"] = normalize_tier(tier)
+    grant_packs = changes.pop("grant_addon_packs", None)
+    if grant_packs:
+        credit_addon_replies(tenant, grant_packs)
+        changes["addon_replies"] = tenant.addon_replies
     before = {k: _jsonable(getattr(tenant, k)) for k in changes}
     for key, value in changes.items():
         if value is None and key != "trial_ends_at":

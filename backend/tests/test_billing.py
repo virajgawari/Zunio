@@ -115,7 +115,7 @@ def test_razorpay_trial_to_active_and_past_due_blocks_ai() -> None:
     assert res.json()["plan_status"] == "active"
     assert res.json()["billing_active"] is True
     assert tenant.plan_status == PlanStatus.ACTIVE
-    assert tenant.plan_tier == "pro"
+    assert tenant.plan_tier == "growth"
     assert tenant.billing_provider == "razorpay"
     assert_billing_active(tenant)  # Allowed
 
@@ -207,5 +207,5 @@ def test_select_plan_endpoint() -> None:
     )
     assert res.status_code == 200
     assert res.json()["billing_provider"] == "razorpay"
-    assert res.json()["plan_tier"] == "pro"
+    assert res.json()["plan_tier"] == "growth"
     assert res.json()["plan_status"] == "trial"

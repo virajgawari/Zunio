@@ -135,7 +135,7 @@ def build_customer_message(item: DueReminder) -> str:
 def build_owner_reminder_email(tenant: Tenant, items: list[DueReminder]) -> OwnerEmail:
     lines = [
         f"Upcoming appointments at {tenant.business_name} to remind customers about.",
-        "Your WhatsApp is not connected yet, so we could not send these reminders automatically.",
+        "Automatic WhatsApp sending is coming soon, so please send these reminders yourself.",
         "",
     ]
     for item in sorted(items, key=lambda i: i.appointment.start_time):
@@ -144,7 +144,7 @@ def build_owner_reminder_email(tenant: Tenant, items: list[DueReminder]) -> Owne
             f"- {label}: {_fmt_when(item)} — {item.appointment.service_name} — "
             f"{_customer_name(item) or 'Customer'} ({_customer_phone(item) or 'no phone'})"
         )
-    lines += ["", "Connect WhatsApp in your dashboard to send reminders automatically."]
+    lines += ["", "Automatic WhatsApp reminders are coming soon."]
     return OwnerEmail(
         to=tenant.owner_email,
         subject=f"Reminder list: {len(items)} upcoming appointment(s)",

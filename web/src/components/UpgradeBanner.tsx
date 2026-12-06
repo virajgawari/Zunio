@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { ADDON } from "@/lib/plans";
 
 const WARN_AT = 0.8;
 
@@ -11,17 +12,19 @@ function nextMonthLabel(): string {
   return first.toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "UTC" });
 }
 
-/** Starter follow-up allowance nudge: warns at 80%, switches to a "paused" notice at the limit. */
+/** AI-reply allowance nudge: warns at 80%, switches to a "paused" notice at the limit. */
 export function UpgradeBanner({
   used,
   limit,
   tenantId,
+  addonReplies = ADDON.replies,
 }: {
   used: number;
   limit: number | null | undefined;
   tenantId: string;
+  addonReplies?: number;
 }) {
-  const key = `followup-banner-dismissed:${tenantId}`;
+  const key = `reply-banner-dismissed:${tenantId}`;
   const [dismissed, setDismissed] = useState(false);
   const [filled, setFilled] = useState(0);
 
@@ -42,7 +45,7 @@ export function UpgradeBanner({
 
   return (
     <div
-      data-testid="followup-limit-banner"
+      data-testid="reply-limit-banner"
       role="status"
       className={`flex flex-col gap-3 border-t px-5 py-4 sm:flex-row sm:items-center sm:justify-between ${
         atLimit ? "border-[#E9C9BB] bg-[#FDF1EB]" : "border-[#EFEAE2] bg-[#FBF8F1]"
@@ -51,13 +54,13 @@ export function UpgradeBanner({
       <div className="min-w-0 flex-1">
         <p className={`text-sm font-semibold ${atLimit ? "text-[#9A3F1F]" : "text-[#1F1C18]"}`}>
           {atLimit
-            ? `Follow-ups paused until ${nextMonthLabel()}`
-            : `${used}/${limit} follow-ups used this month`}
+            ? `AI replies paused until ${nextMonthLabel()}`
+            : `${used.toLocaleString("en-IN")}/${(limit as number).toLocaleString("en-IN")} AI replies used this month`}
         </p>
         <p className="mt-0.5 text-xs text-[#7A7268]">
           {atLimit
-            ? `You've used all ${limit} automatic follow-ups on Starter. Customers who go quiet won't be nudged until the month resets — upgrade to Pro for unlimited follow-ups.`
-            : "Starter includes a monthly follow-up allowance. Pro removes the cap."}
+            ? "Customers are being asked to contact you directly. Add more replies or upgrade to resume the assistant now."
+            : `Add ${addonReplies.toLocaleString("en-IN")} more replies for ${ADDON.inr}, or upgrade for a bigger monthly allowance.`}
         </p>
         <div
           className="mt-2 h-1.5 w-full max-w-sm overflow-hidden rounded-full bg-[#E8E2D8]"
@@ -79,7 +82,7 @@ export function UpgradeBanner({
           href="/pricing"
           className="rounded-lg bg-[#1B4332] px-3.5 py-2 text-sm font-semibold text-white transition hover:bg-[#143225]"
         >
-          Upgrade to Pro
+          Add replies or upgrade
         </Link>
         {!atLimit && (
           <button
