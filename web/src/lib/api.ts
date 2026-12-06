@@ -244,6 +244,7 @@ export interface PublicChatMessageItem {
   id: string;
   direction: "inbound" | "outbound" | "draft";
   content: string;
+  sender: "customer" | "ai" | "owner";
   cited_sources: PublicCitationItem[];
   created_at: string | null;
 }

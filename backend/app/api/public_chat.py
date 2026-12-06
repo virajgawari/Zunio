@@ -84,6 +84,7 @@ class PublicChatMessageItem(BaseModel):
     id: uuid.UUID
     direction: MessageDirection
     content: str
+    sender: str = "customer"  # "customer" | "ai" | "owner"
     cited_sources: list[PublicCitationItem] = Field(default_factory=list)
     created_at: datetime | None = None
 
@@ -236,6 +237,13 @@ async def _list_public_messages(
                 id=m.id,
                 direction=m.direction,
                 content=m.content,
+                sender=(
+                    "customer"
+                    if m.direction == MessageDirection.INBOUND
+                    else "owner"
+                    if m.agent_name == "owner"
+                    else "ai"
+                ),
                 cited_sources=cited,
                 created_at=m.created_at,
             )

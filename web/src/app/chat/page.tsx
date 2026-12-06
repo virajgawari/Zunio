@@ -14,6 +14,8 @@ import {
   type WebChatAppointmentSummary,
   type WebChatSlotItem,
 } from "@/lib/api";
+import { formatClock, formatSlotLabel, initials } from "@/components/chat/chatUtils";
+import { TypingIndicator } from "@/components/chat/TypingIndicator";
 
 const QUICK_PROMPTS = [
   "What are your service prices and timings?",
@@ -56,38 +58,6 @@ function formatStateLabel(state: LeadState): string {
 function generateVisitorPhone(): string {
   const suffix = Math.floor(100000 + Math.random() * 900000);
   return `+919800${suffix}`;
-}
-
-function initials(name: string): string {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((p) => p[0]?.toUpperCase() ?? "")
-    .join("");
-}
-
-function formatSlotLabel(slot: WebChatSlotItem): string {
-  try {
-    const start = new Date(slot.start_iso);
-    const end = new Date(slot.end_iso);
-    const day = start.toLocaleDateString(undefined, {
-      weekday: "short",
-      month: "short",
-      day: "numeric",
-    });
-    const startTime = start.toLocaleTimeString(undefined, {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-    const endTime = end.toLocaleTimeString(undefined, {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-    return `${day} · ${startTime}–${endTime}`;
-  } catch {
-    return slot.start_iso;
-  }
 }
 
 function WebChatContent() {
@@ -184,6 +154,19 @@ function WebChatContent() {
     setError(null);
     if (!overrideMessage) setInputText("");
 
+    const optimisticId = `temp-${Date.now()}`;
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: optimisticId,
+        direction: "inbound",
+        content: text,
+        agent_name: null,
+        critic_verdict: null,
+        created_at: new Date().toISOString(),
+      },
+    ]);
+
     try {
       const res = await api.sendChatMessage(selectedTenantId, {
         customer_phone: customerPhone.trim(),
@@ -200,6 +183,8 @@ function WebChatContent() {
       setAppointment(res.appointment);
       setLastStatus(res.status);
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
+      if (!overrideMessage) setInputText(text);
       setError(err instanceof ApiError ? err.message : "Failed to send chat message.");
     } finally {
       setSending(false);
@@ -266,6 +251,16 @@ function WebChatContent() {
           )}
         </div>
       </div>
+
+      {activeTenant && (
+        <div
+          data-testid="preview-banner"
+          className="mb-3 rounded-xl border border-[#F3C6B4] bg-[#FDF6F2] px-4 py-2 text-xs text-[#7A4A36]"
+        >
+          <strong>You are previewing as a customer.</strong> Messages you type here are sent as the
+          customer and the AI answers exactly as it would on your public link.
+        </div>
+      )}
 
       {error && (
         <div
@@ -378,6 +373,11 @@ function WebChatContent() {
                       >
                         <p className="whitespace-pre-line">{msg.content}</p>
                       </div>
+                      {isCustomer && (
+                        <span className="mt-0.5 px-1 text-[10px] text-[#9CA3AF]">
+                          {msg.id.startsWith("temp-") ? "Sending…" : formatClock(msg.created_at)}
+                        </span>
+                      )}
                       {!isCustomer && (
                         <div className="mt-1 flex flex-wrap items-center gap-2 px-1 text-[11px] text-[#9CA3AF]">
                           <span>{isDraft ? "Draft reply" : "Front Desk"}</span>
@@ -459,15 +459,7 @@ function WebChatContent() {
                 </div>
               )}
 
-              {sending && (
-                <div className="flex items-start">
-                  <div className="flex items-center gap-1.5 rounded-2xl rounded-bl-sm border border-[#E5E7EB] bg-white px-4 py-3 shadow-2xs">
-                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#9CA3AF]" />
-                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#9CA3AF] [animation-delay:120ms]" />
-                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#9CA3AF] [animation-delay:240ms]" />
-                  </div>
-                </div>
-              )}
+              {sending && <TypingIndicator />}
 
               <div ref={bottomRef} />
             </div>

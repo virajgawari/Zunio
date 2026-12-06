@@ -10,35 +10,16 @@ import {
   type WebChatAppointmentSummary,
   type WebChatSlotItem,
 } from "@/lib/api";
+import { formatClock, formatSlotLabel, initials } from "@/components/chat/chatUtils";
+import { TypingIndicator } from "@/components/chat/TypingIndicator";
+import { usePolling } from "@/components/chat/usePolling";
 
 const STARTER_PROMPTS = [
   "What are your services and prices?",
   "I want to book an appointment",
   "What are your working hours?",
+  "Where are you located?",
 ];
-
-function formatSlotLabel(slot: WebChatSlotItem): string {
-  try {
-    const start = new Date(slot.start_iso);
-    const end = new Date(slot.end_iso);
-    const day = start.toLocaleDateString(undefined, {
-      weekday: "short",
-      month: "short",
-      day: "numeric",
-    });
-    const startTime = start.toLocaleTimeString(undefined, {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-    const endTime = end.toLocaleTimeString(undefined, {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-    return `${day} · ${startTime}–${endTime}`;
-  } catch {
-    return slot.start_iso;
-  }
-}
 
 /** Mirrors backend app/core/phone.normalize_phone closely enough for instant feedback. */
 export function isValidMobile(raw: string): boolean {
@@ -49,15 +30,6 @@ export function isValidMobile(raw: string): boolean {
   if (!/^\d+$/.test(s)) return false;
   s = s.replace(/^0+/, "");
   return /^[6-9]\d{9}$/.test(s) || /^91[6-9]\d{9}$/.test(s);
-}
-
-function initials(name: string): string {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase() ?? "")
-    .join("");
 }
 
 export function PublicChatView({
@@ -138,6 +110,26 @@ export function PublicChatView({
     void bootstrap();
   }, [bootstrap]);
 
+  // Pick up owner replies while the widget is open (paused when the tab is hidden).
+  usePolling(
+    async () => {
+      if (!visitorToken || sending) return;
+      try {
+        const h = await api.getPublicChatHistory(slug, visitorToken);
+        setMessages((prev) =>
+          prev.some((m) => m.id.startsWith("temp-")) ? prev : h.messages
+        );
+        setLeadState(h.lead_state);
+        setProposedSlots(h.proposed_slots);
+        setAppointment(h.appointment);
+      } catch {
+        // transient; next tick retries
+      }
+    },
+    5000,
+    !!visitorToken
+  );
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, sending]);
@@ -158,6 +150,7 @@ export function PublicChatView({
       {
         id: optimisticId,
         direction: "inbound",
+        sender: "customer",
         content: text,
         cited_sources: [],
         created_at: new Date().toISOString(),
@@ -182,6 +175,7 @@ export function PublicChatView({
       }
     } catch (err) {
       setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
+      if (!overrideMessage) setInputText(text);
       setError(
         err instanceof ApiError
           ? err.message
@@ -319,10 +313,10 @@ export function PublicChatView({
         )}
 
         {/* Messages */}
-        <div className="flex-1 space-y-3 overflow-y-auto bg-[#FBF9F6] px-5 py-5">
+        <div className="flex-1 space-y-3 overflow-y-auto bg-[#EFE9DF] px-5 py-5">
           {/* Welcome bubble */}
           <div className="flex justify-start">
-            <div className="max-w-[85%] rounded-2xl rounded-tl-sm border border-[#E6DFD5] bg-white px-4 py-3 text-[13px] leading-relaxed text-[#1F1C18] shadow-2xs">
+            <div className="max-w-[85%] rounded-2xl rounded-bl-sm border border-[#E6DFD5] bg-white px-4 py-3 text-[13px] leading-relaxed text-[#1F1C18] shadow-2xs">
               {business.welcome_message}
             </div>
           </div>
@@ -337,15 +331,26 @@ export function PublicChatView({
                 key={msg.id}
                 className={`flex flex-col ${isCustomer ? "items-end" : "items-start"}`}
               >
+                {msg.sender === "owner" && (
+                  <span className="mb-0.5 px-1 text-[10px] font-semibold text-[var(--brand-clay)]">
+                    Team member · {business.business_name}
+                  </span>
+                )}
                 <div
-                  className={`max-w-[85%] rounded-2xl px-4 py-3 text-[13px] leading-relaxed whitespace-pre-wrap ${
+                  className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap ${
                     isCustomer
-                      ? "rounded-tr-sm bg-[#1B4332] text-white shadow-2xs"
-                      : "rounded-tl-sm border border-[#E6DFD5] bg-white text-[#1F1C18] shadow-2xs"
+                      ? "rounded-br-sm bg-[var(--brand-forest)] text-white shadow-2xs"
+                      : msg.sender === "owner"
+                        ? "rounded-bl-sm border border-[#F3C6B4] bg-[#FDF6F2] text-[var(--ink-primary)] shadow-2xs"
+                        : "rounded-bl-sm border border-[var(--border-warm)] bg-white text-[var(--ink-primary)] shadow-2xs"
                   }`}
                 >
                   {msg.content}
                 </div>
+                <span className="mt-0.5 px-1 text-[10px] text-[var(--ink-secondary)]/70">
+                  {msg.id.startsWith("temp-") ? "Sending…" : formatClock(msg.created_at)}
+                  {!isCustomer && msg.sender === "ai" ? " · Assistant" : ""}
+                </span>
 
                 {hasCitations && (
                   <div className="mt-1 max-w-[85%]">
@@ -409,11 +414,7 @@ export function PublicChatView({
           })}
 
           {sending && (
-            <div className="flex justify-start">
-              <div className="rounded-2xl rounded-tl-sm border border-[#E5E7EB] bg-white px-3.5 py-2.5 text-xs text-[#6B7280]">
-                Checking rate card &amp; availability…
-              </div>
-            </div>
+            <TypingIndicator label="Checking rate card & availability…" />
           )}
 
           <div ref={bottomRef} />

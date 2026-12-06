@@ -17,6 +17,7 @@ import {
   type LeadState,
   type Tenant,
 } from "@/lib/api";
+import { usePolling } from "@/components/chat/usePolling";
 
 const STATE_FILTERS: Array<LeadState | "ALL"> = [
   "ALL",
@@ -190,6 +191,27 @@ function DashboardContent() {
       .catch(() => setMessages([]));
   }, [selectedTenantId, selectedLead]);
 
+  // Live inbox: refresh the lead list and open thread every 4s (paused when tab hidden).
+  usePolling(
+    async () => {
+      if (!selectedTenantId || sendingReply || editingDraftId || approvingId) return;
+      try {
+        const leadList = await api.listLeads(selectedTenantId, stateFilter);
+        setLeads(leadList);
+        if (selectedLead) {
+          const msgs = await api.listLeadMessages(selectedTenantId, selectedLead.id);
+          setMessages((prev) =>
+            prev.some((m) => m.id.startsWith("temp-")) ? prev : msgs
+          );
+        }
+      } catch {
+        // transient; next tick retries
+      }
+    },
+    4000,
+    activeTab === "inbox" && !!selectedTenantId
+  );
+
   const handleToggleMode = async (mode: AutomationMode) => {
     if (!selectedTenantId || !overview || overview.tenant.automation_mode === mode) return;
     setToggling(true);
@@ -233,13 +255,25 @@ function DashboardContent() {
     if (!selectedTenantId || !selectedLead || !content || sendingReply) return;
     setSendingReply(true);
     setError(null);
+    const optimisticId = `temp-${Date.now()}`;
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: optimisticId,
+        direction: "outbound",
+        content,
+        agent_name: "owner",
+        critic_verdict: null,
+        created_at: new Date().toISOString(),
+      },
+    ]);
+    setReplyText("");
     try {
       const res = await api.sendOwnerReply(selectedTenantId, selectedLead.id, {
         content,
         hand_back_to_ai: handBackToAi,
       });
-      setMessages((prev) => [...prev, res.message]);
-      setReplyText("");
+      setMessages((prev) => prev.map((m) => (m.id === optimisticId ? res.message : m)));
       setSelectedLead((prev) =>
         prev
           ? {
@@ -266,6 +300,8 @@ function DashboardContent() {
         void loadTenantData(selectedTenantId, stateFilter);
       }
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
+      setReplyText(content);
       setError(err instanceof ApiError ? err.message : "Failed to send owner reply.");
     } finally {
       setSendingReply(false);
