@@ -12,10 +12,13 @@ const PLANS = [
     inr: "₹999",
     usd: "$39",
     points: [
-      "Booking link, website chat and counter QR code",
-      "Answers from your own price list",
+      "Answers price and FAQ questions from your own rate card",
+      "English, Hindi, Marathi and Hinglish",
+      "Booking link, website chat and counter QR standee",
       "Up to 1,000 WhatsApp conversations a month",
-      "Appointment reminders",
+      "Booking confirmations and appointment reminders",
+      "Owner dashboard: approve or edit replies, walk-ins, reschedule",
+      "Alert on WhatsApp when a customer needs you",
     ],
   },
   {
@@ -25,8 +28,10 @@ const PLANS = [
     points: [
       "Everything in Starter",
       "Unlimited leads",
-      "Priority follow-ups and daily digest",
-      "Calendar sync",
+      "Automatic follow-ups for customers who go quiet",
+      "Daily owner digest on WhatsApp (rolling out)",
+      "Google Calendar sync (rolling out)",
+      "Priority support",
     ],
   },
 ];
@@ -64,8 +69,8 @@ export default function PricingPage() {
         ))}
       </div>
       <p className="text-xs text-[#7A7268]">
-        WhatsApp messaging fees charged by Meta, if any, are separate. [Owner: confirm whether
-        prices include GST.]
+        Prices exclude GST, which is added where applicable. WhatsApp messaging fees charged by
+        Meta, if any, are separate and passed on at cost. Cancel any time.
       </p>
       <Link
         href="/onboarding"

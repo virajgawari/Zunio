@@ -26,7 +26,7 @@ services:
       - key: CRON_SECRET
         generateValue: true
       - key: FOUNDER_ADMIN_EMAIL
-        sync: false
+        value: viraj.gawari28@gmail.com
       - key: FOUNDER_ADMIN_SECRET
         generateValue: true
       - key: DATABASE_URL
