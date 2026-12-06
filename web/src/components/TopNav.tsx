@@ -34,7 +34,8 @@ export function TopNav() {
   if (
     pathname.startsWith("/b/") ||
     pathname.startsWith("/embed/") ||
-    pathname === "/admin/login" ||
+    pathname === "/admin" ||
+    pathname.startsWith("/admin/") ||
     pathname === "/login" ||
     pathname.startsWith("/login/")
   ) {
