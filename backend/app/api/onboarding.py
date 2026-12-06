@@ -557,14 +557,20 @@ async def upload_tenant_rate_card(
             detail="Invalid base64 payload.",
         ) from exc
 
-    rows = await ingest_media(
-        db,
-        tenant_id=tenant_id,
-        data=raw_bytes,
-        mime_type=mime,
-        source_label=payload.filename.strip(),
-        embed_fn=embed_fn,
-    )
+    try:
+        rows = await ingest_media(
+            db,
+            tenant_id=tenant_id,
+            data=raw_bytes,
+            mime_type=mime,
+            source_label=payload.filename.strip(),
+            embed_fn=embed_fn,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Could not read the file: {exc}",
+        ) from exc
     source_type = "pdf" if mime == "application/pdf" else "image"
     return KnowledgeIngestResponse(
         tenant_id=tenant_id,

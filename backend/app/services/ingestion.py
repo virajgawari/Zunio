@@ -162,25 +162,65 @@ def _extract_media_sync(data: bytes, mime_type: str) -> tuple[str, dict[str, int
     if not settings.gemini_api_key or settings.gemini_api_key.startswith("your-"):
         raise RuntimeError("GEMINI_API_KEY is required for PDF/image extraction.")
 
-    client = genai.Client(api_key=settings.gemini_api_key)
-    response = client.models.generate_content(
-        model=settings.gemini_reasoning_model,
-        contents=[
-            types.Part.from_bytes(data=data, mime_type=mime_type),
-            RATE_CARD_EXTRACTION_PROMPT,
-        ],
-        config=types.GenerateContentConfig(temperature=0.0),
+    # Bounded per-attempt timeout (ms) so a stalled model can't hang the request.
+    client = genai.Client(
+        api_key=settings.gemini_api_key,
+        http_options=types.HttpOptions(timeout=45_000),
     )
-    meta = getattr(response, "usage_metadata", None)
-    usage = {
-        "prompt_tokens": int(getattr(meta, "prompt_token_count", 0) or 0),
-        "completion_tokens": int(getattr(meta, "candidates_token_count", 0) or 0),
-    }
-    return (response.text or "").strip(), usage, settings.gemini_reasoning_model
+    models = [settings.gemini_reasoning_model]
+    if settings.gemini_fast_model not in models:
+        models.append(settings.gemini_fast_model)
+    last_exc: Exception | None = None
+    for model in models:
+        try:
+            response = client.models.generate_content(
+                model=model,
+                contents=[
+                    types.Part.from_bytes(data=data, mime_type=mime_type),
+                    RATE_CARD_EXTRACTION_PROMPT,
+                ],
+                config=types.GenerateContentConfig(temperature=0.0),
+            )
+        except Exception as exc:  # noqa: BLE001 - try the next model
+            last_exc = exc
+            continue
+        meta = getattr(response, "usage_metadata", None)
+        usage = {
+            "prompt_tokens": int(getattr(meta, "prompt_token_count", 0) or 0),
+            "completion_tokens": int(getattr(meta, "candidates_token_count", 0) or 0),
+        }
+        return (response.text or "").strip(), usage, model
+    raise RuntimeError(f"Gemini extraction failed: {last_exc}") from last_exc
+
+
+MIN_LOCAL_PDF_CHARS = 100
+MAX_LOCAL_PDF_PAGES = 50
+
+
+def _extract_pdf_text_local(data: bytes) -> str:
+    """Exact text from a text-based PDF with no model call. Returns '' for scans/unreadable files."""
+    try:
+        import io
+
+        import pdfplumber
+
+        parts: list[str] = []
+        with pdfplumber.open(io.BytesIO(data)) as pdf:
+            for page in pdf.pages[:MAX_LOCAL_PDF_PAGES]:
+                text = (page.extract_text() or "").strip()
+                if text:
+                    parts.append(text)
+        return "\n\n".join(parts).strip()
+    except Exception:  # noqa: BLE001 - any parse failure falls back to Gemini
+        return ""
 
 
 async def extract_text_from_media(data: bytes, mime_type: str) -> str:
-    """Use Gemini multimodal to extract verbatim text from a PDF or rate-card image."""
+    """PDFs: read text locally (exact, free); scans and images: Gemini multimodal OCR."""
+    if mime_type == "application/pdf":
+        local = await asyncio.to_thread(_extract_pdf_text_local, data)
+        if len(local) >= MIN_LOCAL_PDF_CHARS:
+            return local
     started = time.monotonic()
     try:
         text, usage, model = await asyncio.to_thread(_extract_media_sync, data, mime_type)
