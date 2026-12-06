@@ -106,6 +106,11 @@ class Tenant(Base):
     )
     capacity: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
 
+    # Off-topic gate: consecutive chit-chat strikes before the AI goes silent (0 = gate off)
+    offtopic_limit: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=3, server_default="3"
+    )
+
     # Business Configuration
     working_hours: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     automation_mode: Mapped[AutomationMode] = mapped_column(
@@ -242,6 +247,9 @@ class Lead(Base):
         DateTime(timezone=True), nullable=True
     )
     escalation_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    offtopic_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

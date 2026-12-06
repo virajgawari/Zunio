@@ -225,3 +225,26 @@ async def test_llm_client_raises_when_all_providers_fail() -> None:
             user_prompt="test",
             response_schema=RouterOutput,
         )
+
+
+def test_hard_rules_force_genuine_on_business_intent_despite_chitchat_label() -> None:
+    raw = RouterOutput(
+        detected_language="en",
+        intent="faq_pricing",
+        sentiment="neutral",
+        extracted_service="Scaling",
+        target_agent="2_rag",
+        engagement_quality="chitchat",
+    )
+    assert enforce_router_hard_rules(raw).engagement_quality == "genuine"
+
+
+def test_hard_rules_keep_chitchat_for_out_of_scope() -> None:
+    raw = RouterOutput(
+        detected_language="en",
+        intent="out_of_scope",
+        sentiment="positive",
+        target_agent="2_rag",
+        engagement_quality="chitchat",
+    )
+    assert enforce_router_hard_rules(raw).engagement_quality == "chitchat"

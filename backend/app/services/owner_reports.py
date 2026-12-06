@@ -76,7 +76,12 @@ async def build_daily_metrics(
         date_label=local_day.strftime("%d %b"),
         leads_handled=sum(1 for lead in leads if _created_between(lead, since, until)),
         appointments_booked=roi.confirmed_appointments,
-        escalations=sum(1 for lead in leads if lead.state == LeadState.ESCALATED),
+        escalations=sum(
+            1
+            for lead in leads
+            if lead.state == LeadState.ESCALATED
+            and not (lead.escalation_reason or "").startswith("off_topic:")
+        ),
         estimated_revenue_saved=roi.confirmed_bookings_value,
         currency=roi.bookings_currency,
     )

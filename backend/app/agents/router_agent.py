@@ -35,7 +35,26 @@ Rules:
    - "booking_request", "slot_confirmation", "reschedule_cancel" -> target_agent = "3_booking"
    - "faq_pricing", "greeting", "out_of_scope" -> target_agent = "2_rag"
 5. Extract extracted_service and extracted_date_time_text if mentioned, else null.
+6. Set engagement_quality:
+   - "genuine": asks about services, prices, availability, booking, location, hours; gives a name/phone; or answers a question the assistant just asked.
+   - "chitchat": small talk, jokes, personal questions to the bot ("who are you", "are you a robot"), testing the bot, or unrelated topics with no business intent.
+   - "spam": ads, gibberish, abuse, or repeated nonsense.
+   When unsure, use "genuine". A plain greeting is "genuine".
 """
+
+
+GENUINE_INTENTS = frozenset(
+    {"faq_pricing", "booking_request", "slot_confirmation", "reschedule_cancel", "greeting"}
+)
+
+
+def _force_genuine_on_business_intent(output: RouterOutput) -> RouterOutput:
+    """A real customer is never blocked by one bad engagement label."""
+    if output.engagement_quality != "genuine" and (
+        output.intent in GENUINE_INTENTS or output.extracted_service
+    ):
+        return output.model_copy(update={"engagement_quality": "genuine"})
+    return output
 
 
 def enforce_router_hard_rules(output: RouterOutput) -> RouterOutput:
@@ -63,6 +82,8 @@ def enforce_router_hard_rules(output: RouterOutput) -> RouterOutput:
                 "target_agent": "escalate",
             }
         )
+
+    output = _force_genuine_on_business_intent(output)
 
     # Ensure booking intents route to 3_booking and others to 2_rag
     if output.intent in ("booking_request", "slot_confirmation", "reschedule_cancel"):

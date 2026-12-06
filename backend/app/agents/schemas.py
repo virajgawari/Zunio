@@ -35,6 +35,7 @@ RouterIntent = Literal[
 ]
 Sentiment = Literal["positive", "neutral", "frustrated", "angry"]
 TargetAgent = Literal["2_rag", "3_booking", "escalate"]
+EngagementQuality = Literal["genuine", "chitchat", "spam"]
 
 
 class RouterInput(BaseModel):
@@ -55,6 +56,7 @@ class RouterOutput(BaseModel):
     extracted_service: str | None = None
     extracted_date_time_text: str | None = None
     target_agent: TargetAgent
+    engagement_quality: EngagementQuality = "genuine"
 
 
 # -----------------------------------------------------------------------------

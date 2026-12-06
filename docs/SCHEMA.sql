@@ -121,6 +121,8 @@ ALTER TABLE tenants ADD COLUMN IF NOT EXISTS monthly_token_cap INTEGER NOT NULL 
 -- Task 7.5
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS service_catalog JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS capacity INTEGER NOT NULL DEFAULT 1;
+-- Off-topic gate: consecutive chit-chat strikes before the AI goes silent (0 = gate off)
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS offtopic_limit INTEGER NOT NULL DEFAULT 3;
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_tenants_capacity') THEN
@@ -182,6 +184,8 @@ CREATE TABLE IF NOT EXISTS leads (
 
 -- Task 7.2: real customer mobile captured before booking (web-chat leads are keyed by visitor id)
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS contact_phone TEXT;
+-- Off-topic gate: consecutive non-genuine (chit-chat/spam) messages
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS offtopic_count INTEGER NOT NULL DEFAULT 0;
 
 CREATE INDEX IF NOT EXISTS idx_leads_tenant_state ON leads (tenant_id, state);
 CREATE INDEX IF NOT EXISTS idx_leads_chaser_scan ON leads (state, chaser_step, last_outbound_msg_at);

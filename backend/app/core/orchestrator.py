@@ -63,6 +63,40 @@ ESCALATION_HANDOVER_REPLIES: dict[LanguageCode, str] = {
     "hinglish": "Maine aapki baat hamari team ko forward kar di hai. Woh aapse jaldi hi contact karenge!",
 }
 
+OFFTOPIC_REASON_PREFIX = "off_topic:"
+
+OFFTOPIC_HANDOVER_REPLIES: dict[LanguageCode, str] = {
+    "en": "I can only help with questions about our services and bookings. For anything else, please contact {owner} directly.",
+    "hi": "मैं केवल हमारी सेवाओं और बुकिंग से जुड़े सवालों में मदद कर सकता हूँ। बाकी किसी भी बात के लिए कृपया {owner} से सीधे संपर्क करें।",
+    "mr": "मी फक्त आमच्या सेवा आणि बुकिंगबद्दलच्या प्रश्नांमध्ये मदत करू शकतो. इतर कोणत्याही गोष्टीसाठी कृपया {owner} यांच्याशी थेट संपर्क साधा.",
+    "hinglish": "Main sirf hamari services aur booking ke sawalon mein madad kar sakta hoon. Baaki kisi bhi baat ke liye kripya {owner} se seedhe contact karein.",
+}
+
+
+def _offtopic_reply(tenant: Tenant, language: LanguageCode) -> str:
+    owner = (tenant.owner_name or "").strip() or "the business owner"
+    phone = (tenant.owner_whatsapp_phone or "").strip()
+    if phone:
+        owner = f"{owner} ({phone})"
+    return OFFTOPIC_HANDOVER_REPLIES[language].format(owner=owner)
+
+
+def _update_offtopic_strikes(tenant: Tenant, lead: Lead, router_out: RouterOutput) -> bool:
+    """Track consecutive non-genuine messages; return True when the lead must be gated."""
+    quality = router_out.engagement_quality
+    if quality == "genuine":
+        lead.offtopic_count = 0
+        return False
+    # Real customers (booked, mid-booking, or already interested in a service) are never gated.
+    if lead.state in (LeadState.BOOKED, LeadState.SLOT_PROPOSED) or lead.interested_service:
+        return False
+    limit = getattr(tenant, "offtopic_limit", None)
+    limit = 3 if limit is None else limit
+    if limit <= 0:
+        return False
+    lead.offtopic_count = (lead.offtopic_count or 0) + 1
+    return quality == "spam" or lead.offtopic_count >= limit
+
 
 @dataclass(slots=True)
 class OrchestratorResult:
@@ -224,6 +258,34 @@ async def _process_inbound_message_impl(
         return OrchestratorResult(
             status="escalated",
             reply_text=handover,
+            lead_state=lead.state,
+            critic_verdict="skipped",
+            source_agent="1_router",
+            router_output=router_out,
+            outbound_message=msg,
+            token_usage=total_usage,
+        )
+
+    # Off-topic gate: stop spending LLM calls on people who are only chatting / spamming.
+    if _update_offtopic_strikes(tenant, lead, router_out):
+        retrieval_task.cancel()
+        reply = _offtopic_reply(tenant, router_out.detected_language)
+        reason = f"{OFFTOPIC_REASON_PREFIX} {router_out.engagement_quality} x{lead.offtopic_count}"
+        transition_lead(lead, LeadState.ESCALATED, escalation_reason=reason)
+        msg = _record_outbound_message(
+            db,
+            tenant=tenant,
+            lead=lead,
+            content=reply,
+            agent_name="1_router",
+            cited_chunk_ids=[],
+            critic_verdict="skipped",
+            token_usage=total_usage,
+        )
+        await db.flush()
+        return OrchestratorResult(
+            status="escalated",
+            reply_text=reply,
             lead_state=lead.state,
             critic_verdict="skipped",
             source_agent="1_router",

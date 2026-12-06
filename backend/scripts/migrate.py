@@ -53,6 +53,8 @@ EXPECTED_INDEXES: tuple[str, ...] = (
 # (table, column) pairs added after the initial schema.
 EXPECTED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("leads", "contact_phone"),
+    ("leads", "offtopic_count"),
+    ("tenants", "offtopic_limit"),
     ("appointments", "kind"),
     ("appointments", "source"),
     ("appointments", "customer_name"),

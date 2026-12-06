@@ -85,6 +85,7 @@ def transition_lead(
         lead.escalation_reason = escalation_reason or lead.escalation_reason or "Escalated to owner."
     elif current == LeadState.ESCALATED and owner_resolved:
         lead.escalation_reason = None
+        lead.offtopic_count = 0
 
     if target in (LeadState.BOOKED, LeadState.QUALIFYING) and current == LeadState.COLD:
         lead.chaser_step = 0

@@ -187,7 +187,12 @@ async def get_dashboard_overview(
     stats = DashboardStats(
         total_leads=len(leads),
         booked_leads=sum(1 for lead in leads if lead.state == LeadState.BOOKED),
-        escalated_leads=sum(1 for lead in leads if lead.state == LeadState.ESCALATED),
+        escalated_leads=sum(
+            1
+            for lead in leads
+            if lead.state == LeadState.ESCALATED
+            and not (lead.escalation_reason or "").startswith("off_topic:")
+        ),
         qualifying_leads=sum(
             1
             for lead in leads

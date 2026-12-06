@@ -661,9 +661,15 @@ function DashboardContent() {
                             <div className="mt-2 flex items-center justify-between text-xs text-[#6B645C]">
                               <span className="truncate">
                                 {lead.escalation_reason ? (
-                                  <span className="font-medium text-[#C25934]">
-                                    {lead.escalation_reason}
-                                  </span>
+                                  lead.escalation_reason.startsWith("off_topic:") ? (
+                                    <span className="font-medium text-[#7A7268]">
+                                      Not a lead: chatting
+                                    </span>
+                                  ) : (
+                                    <span className="font-medium text-[#C25934]">
+                                      {lead.escalation_reason}
+                                    </span>
+                                  )
                                 ) : (
                                   lead.interested_service || "General inquiry"
                                 )}
