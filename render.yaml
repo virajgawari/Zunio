@@ -27,6 +27,8 @@ services:
         generateValue: true
       - key: FOUNDER_ADMIN_EMAIL
         value: viraj.gawari28@gmail.com
+      - key: FOUNDER_ADMIN_PASSWORD_HASH
+        sync: false
       - key: FOUNDER_ADMIN_SECRET
         generateValue: true
       - key: DATABASE_URL
