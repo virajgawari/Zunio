@@ -82,8 +82,8 @@ export default function PhoneDemo() {
           </button>
         ))}
       </div>
-      <div className="rounded-[2.2rem] bg-[#1F1C18] p-2.5 shadow-[0_30px_60px_-25px_rgba(27,67,50,0.55)]">
-        <div className="flex h-[330px] flex-col sm:h-[440px] overflow-hidden rounded-[1.8rem] bg-[#ECE5DD]">
+      <div className="rounded-3xl bg-white p-1 shadow-[0_20px_40px_-24px_rgba(27,67,50,0.4)] ring-1 ring-[#E2D9CE] sm:rounded-[2.2rem] sm:bg-[#1F1C18] sm:p-2.5 sm:shadow-[0_30px_60px_-25px_rgba(27,67,50,0.55)] sm:ring-0">
+        <div className="flex h-[330px] flex-col sm:h-[440px] overflow-hidden rounded-[1.25rem] bg-[#ECE5DD] sm:rounded-[1.8rem]">
           <div className="flex items-center gap-2 bg-[#1B4332] px-4 py-3 text-white">
             <span className="flex h-7 w-7 items-center justify-center rounded-full bg-white/20 text-xs font-semibold">
               AI
