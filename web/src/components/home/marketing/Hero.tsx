@@ -12,31 +12,9 @@ import {
 } from "motion/react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import PhoneDemo from "./PhoneDemo";
+import BookingCard from "./BookingCard";
 
 const TYPES = ["clinic", "salon", "coaching class", "spa", "studio"];
-
-const CHIPS = [
-  { t: "₹1,200 · verified price", c: "-top-3 right-2 sm:right-auto sm:top-[12%] sm:-left-10", d: 18, delay: 0 },
-  { t: "Replied in 4 sec", c: "hidden sm:block sm:right-0 sm:top-[34%] sm:-right-12", d: -26, delay: 0.6 },
-  { t: "✓ Booked 9:40 PM", c: "-bottom-3 left-2 sm:bottom-[10%] sm:-left-14", d: 32, delay: 1.2 },
-];
-
-function Chip({ chip: c, smx, smy }: { chip: (typeof CHIPS)[number]; smx: MotionValue<number>; smy: MotionValue<number> }) {
-  const x = useTransform(smx, [-0.5, 0.5], [-c.d, c.d]);
-  const y = useTransform(smy, [-0.5, 0.5], [-c.d, c.d]);
-  return (
-    <motion.div aria-hidden="true" className={`absolute z-10 ${c.c}`} style={{ x, y }}>
-      <motion.div
-        animate={{ y: [0, -8, 0] }}
-        transition={{ repeat: Infinity, duration: 4, delay: c.delay, ease: "easeInOut" }}
-        className="whitespace-nowrap rounded-full border border-white/70 bg-white/85 px-3 py-1.5 text-[11px] font-semibold text-[#1B4332] shadow-[0_10px_24px_-10px_rgba(27,67,50,0.4)] backdrop-blur sm:text-xs"
-      >
-        {c.t}
-      </motion.div>
-    </motion.div>
-  );
-}
 
 export default function Hero() {
   const reduce = useReducedMotion();
@@ -55,8 +33,8 @@ export default function Hero() {
   const py = useMotionValue(-400);
   const smx = useSpring(mx, { stiffness: 90, damping: 18 });
   const smy = useSpring(my, { stiffness: 90, damping: 18 });
-  const rotY = useTransform(smx, [-0.5, 0.5], [-9, 9]);
-  const rotX = useTransform(smy, [-0.5, 0.5], [7, -7]);
+  const rotY = useTransform(smx, [-0.5, 0.5], [-6, 6]);
+  const rotX = useTransform(smy, [-0.5, 0.5], [4, -4]);
   const blobX = useTransform(smx, [-0.5, 0.5], [-40, 40]);
   const blobY = useTransform(smy, [-0.5, 0.5], [-30, 30]);
   const blobXr = useTransform(blobX, (v) => -v);
@@ -135,13 +113,12 @@ export default function Hero() {
           initial={reduce ? false : { opacity: 0, y: 30 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ delay: 0.3, duration: 0.7 }}
-          className="relative mx-auto w-full max-w-[22rem] sm:max-w-md"
+          className="relative mx-auto w-full max-w-md"
           style={{ perspective: 1000 }}
         >
           <motion.div style={reduce ? undefined : { rotateX: rotX, rotateY: rotY, transformStyle: "preserve-3d" }}>
-            <PhoneDemo />
+            <BookingCard />
           </motion.div>
-          {!reduce && CHIPS.map((c) => <Chip key={c.t} chip={c} smx={smx} smy={smy} />)}
         </motion.div>
       </div>
     </section>
