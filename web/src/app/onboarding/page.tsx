@@ -1349,7 +1349,7 @@ export default function OnboardingPage() {
                     aria-pressed={selected}
                     onClick={() => setPlanTier(p.tier)}
                     className={`card-elevated relative rounded-2xl border p-5 text-left transition-colors ${
-                      selected ? "border-[#1B4332] ring-2 ring-[#1B4332]" : "border-[#E6DFD5] hover:border-[#C9BFB1]"
+                      selected ? "border-[#1B4332] bg-[#F3F8F5] outline outline-2 outline-[#1B4332]" : "border-[#E6DFD5] hover:border-[#C9BFB1]"
                     }`}
                   >
                     {p.popular && (
@@ -1357,7 +1357,7 @@ export default function OnboardingPage() {
                         Most popular
                       </span>
                     )}
-                    <p className="text-xs font-semibold uppercase tracking-wide text-[#7A7268]">{p.name}</p>
+                    <p className="text-xs font-semibold uppercase tracking-wide text-[#7A7268]">{p.name}{selected && <span className="ml-2 normal-case text-[#1B4332]">✓ Selected</span>}</p>
                     <p className="font-display mt-2 text-3xl font-semibold text-[#1F1C18]">
                       {billingRegion === "razorpay" ? p.inr : p.usd}
                       <span className="text-sm font-normal text-[#7A7268]">/month</span>
