@@ -31,7 +31,7 @@ const STATS = [
 export default function StatsBand() {
   return (
     <section className="bg-[#1B4332] text-white">
-      <div className="mx-auto grid max-w-6xl grid-cols-2 gap-8 px-5 py-8 sm:px-8 sm:py-12 md:grid-cols-4">
+      <div className="mx-auto grid max-w-[88rem] grid-cols-2 gap-8 px-5 py-8 sm:px-10 sm:py-14 md:grid-cols-4">
         {STATS.map((s) => (
           <div key={s.label}>
             <p className="font-display text-3xl font-semibold sm:text-4xl">

@@ -50,3 +50,7 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .blob-drift, .blob-drift-b { animation: none; }
 }
+
+@keyframes marquee { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+.marquee-track { animation: marquee 30s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .marquee-track { animation: none; } }

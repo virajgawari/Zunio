@@ -42,9 +42,9 @@ function Card({ f, idx }: { f: (typeof FEATURES)[number]; idx: number }) {
 
 export default function FeatureGrid() {
   return (
-    <section className="mx-auto max-w-6xl px-5 py-10 sm:px-8 sm:py-16">
+    <section className="mx-auto max-w-[88rem] px-5 py-10 sm:px-8 sm:py-16">
       <h2 className="font-display text-3xl font-semibold text-[#1F1C18]">Built for the front desk</h2>
-      <div className="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="-mx-5 mt-8 flex snap-x snap-mandatory gap-4 overflow-x-auto px-5 pb-4 sm:mx-0 sm:grid sm:grid-cols-2 sm:overflow-visible sm:px-0 lg:grid-cols-3 [&>*]:w-[78%] [&>*]:shrink-0 [&>*]:snap-center sm:[&>*]:w-auto">
         {FEATURES.map((f, i) => (
           <Card key={f.t} f={f} idx={i} />
         ))}
