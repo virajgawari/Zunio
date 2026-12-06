@@ -233,14 +233,14 @@ export function PublicChatView({
       className={
         embedded
           ? "flex h-screen flex-col bg-white"
-          : "flex min-h-screen flex-col items-center justify-center bg-[#F6F3EE] px-3 py-4 sm:px-6 sm:py-8"
+          : "fixed inset-0 z-50 flex flex-col items-center justify-center overflow-hidden bg-[#F6F3EE] px-3 py-4 sm:px-6 sm:py-8"
       }
     >
       <div
         className={
           embedded
             ? "flex h-full w-full flex-col bg-white"
-            : "card-elevated flex h-[calc(100vh-2rem)] max-h-[760px] w-full max-w-xl flex-col overflow-hidden rounded-3xl bg-white"
+            : "card-elevated flex h-full max-h-[760px] w-full max-w-xl flex-col overflow-hidden rounded-3xl bg-white"
         }
       >
         {/* Header */}

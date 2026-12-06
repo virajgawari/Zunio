@@ -61,7 +61,7 @@ class Settings(BaseSettings):
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_fast_model: str = "google/gemma-3-27b-it:free"
-    openrouter_reasoning_model: str = "meta-llama/llama-3.3-70b-instruct:free"
+    openrouter_reasoning_model: str = "meta-llama/llama-3.3-70b-instruct"
 
     # Meta WhatsApp Cloud API (Embedded Signup v4)
     whatsapp_api_version: str = "v22.0"

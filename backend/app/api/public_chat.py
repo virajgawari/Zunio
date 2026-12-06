@@ -38,6 +38,7 @@ from app.core.orchestrator import OrchestratorResult, process_inbound_message
 from app.core.phone import effective_contact_phone, normalize_phone
 from app.core.rate_limit import SlidingWindowRateLimiter, enforce_chat_guardrails, rate_limiter
 from app.core.state_machine import BillingInactiveError
+from app.services.llm_client import AllProvidersFailedError
 from app.services.notify import (
     OwnerEmail,
     build_booking_email,
@@ -455,6 +456,12 @@ async def send_public_chat_message(
         raise HTTPException(
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
             detail=str(exc),
+        ) from exc
+    except AllProvidersFailedError as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Our assistant is very busy right now. Please try again in a few seconds.",
         ) from exc
 
     owner_notified = bool(pending_emails)
