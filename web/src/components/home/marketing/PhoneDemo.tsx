@@ -51,26 +51,22 @@ export default function PhoneDemo() {
       setStep(total);
       return;
     }
-    setStep(0);
-    let i = 0;
+    let i = 1;
+    setStep(1);
     let t: ReturnType<typeof setTimeout>;
     const tick = () => {
-      i += 1;
+      i = i >= total ? 1 : i + 1;
       setStep(i);
-      t = setTimeout(tick, i >= total ? 4500 : 1500);
-      if (i > total) {
-        i = 0;
-        setStep(0);
-      }
+      t = setTimeout(tick, i >= total ? 4500 : 1600);
     };
-    t = setTimeout(tick, 600);
+    t = setTimeout(tick, 1600);
     return () => clearTimeout(t);
   }, [active, total, reduce]);
 
   const typing = !reduce && step < total && step > 0 && script.msgs[step - 1]?.from === "customer";
 
   return (
-    <div className="mx-auto w-full max-w-[300px]">
+    <div className="mx-auto w-full max-w-[270px] sm:max-w-[300px]">
       <div className="mb-3 flex justify-center gap-1.5" role="tablist" aria-label="Business type">
         {SCRIPTS.map((s, i) => (
           <button
@@ -87,7 +83,7 @@ export default function PhoneDemo() {
         ))}
       </div>
       <div className="rounded-[2.2rem] bg-[#1F1C18] p-2.5 shadow-[0_30px_60px_-25px_rgba(27,67,50,0.55)]">
-        <div className="flex h-[440px] flex-col overflow-hidden rounded-[1.8rem] bg-[#ECE5DD]">
+        <div className="flex h-[330px] flex-col sm:h-[440px] overflow-hidden rounded-[1.8rem] bg-[#ECE5DD]">
           <div className="flex items-center gap-2 bg-[#1B4332] px-4 py-3 text-white">
             <span className="flex h-7 w-7 items-center justify-center rounded-full bg-white/20 text-xs font-semibold">
               AI

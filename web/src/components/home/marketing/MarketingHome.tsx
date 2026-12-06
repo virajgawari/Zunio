@@ -10,7 +10,7 @@ import StatsBand from "./StatsBand";
 
 export default function MarketingHome() {
   return (
-    <main>
+    <main className="overflow-x-clip">
       <Hero />
       <StatsBand />
       <HowItWorks />

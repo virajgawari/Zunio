@@ -16,7 +16,7 @@ export default function HowItWorks() {
   const scaleY = useSpring(scrollYProgress, { stiffness: 90, damping: 20 });
 
   return (
-    <section className="mx-auto max-w-4xl px-5 py-20 sm:px-8">
+    <section className="mx-auto max-w-4xl overflow-x-clip px-5 py-12 sm:px-8 sm:py-20">
       <h2 className="font-display text-3xl font-semibold text-[#1F1C18]">How it works</h2>
       <div ref={ref} className="relative mt-10 pl-10">
         <div className="absolute bottom-2 left-3 top-2 w-0.5 bg-[#E2D9CE]" />

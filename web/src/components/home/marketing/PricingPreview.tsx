@@ -9,7 +9,7 @@ export default function PricingPreview() {
   const reduce = useReducedMotion();
   const [cur, setCur] = useState<"inr" | "usd">("inr");
   return (
-    <section className="mx-auto max-w-4xl px-5 py-16 sm:px-8">
+    <section className="mx-auto max-w-4xl px-5 py-10 sm:px-8 sm:py-16">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <h2 className="font-display text-3xl font-semibold text-[#1F1C18]">Simple pricing</h2>
         <div className="inline-flex rounded-full bg-[#EFEAE2] p-1" role="group" aria-label="Currency">

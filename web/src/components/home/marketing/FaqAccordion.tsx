@@ -13,7 +13,7 @@ const FAQS = [
 export default function FaqAccordion() {
   const [open, setOpen] = useState<number | null>(0);
   return (
-    <section className="mx-auto max-w-3xl px-5 py-16 sm:px-8">
+    <section className="mx-auto max-w-3xl px-5 py-10 sm:px-8 sm:py-16">
       <h2 className="font-display text-3xl font-semibold text-[#1F1C18]">Questions</h2>
       <div className="mt-6 divide-y divide-[#EFEAE2] rounded-2xl card-elevated">
         {FAQS.map((f, i) => (
