@@ -53,8 +53,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const req = (async () => {
       setLoading(true);
       setError(null);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
       try {
-        const me = await api.me();
+        const me = await api.me({ signal: controller.signal });
         setTenant(me);
         setInitialized(true);
         return me;
@@ -62,12 +64,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         if (err instanceof ApiError && err.status === 401) {
           setTenant(null);
           setError(null);
+        } else if (err instanceof Error && err.name === "AbortError") {
+          setError("Server is taking too long to respond. Please retry.");
         } else {
           setError(err instanceof Error ? err.message : "Could not check session.");
         }
         setInitialized(true);
         return null;
       } finally {
+        clearTimeout(timer);
         setLoading(false);
         inFlightRef.current = null;
       }

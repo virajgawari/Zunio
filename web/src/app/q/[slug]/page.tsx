@@ -5,6 +5,13 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, type PublicQueueResponse } from "@/lib/api";
 import { usePolling } from "@/components/chat/usePolling";
+import {
+  CUSTOMER_APK_URL,
+  dismissAppPrompt,
+  isAppPromptDismissed,
+  isCustomerApp,
+  upsertSavedBusiness,
+} from "@/lib/mobileApp";
 
 export default function PublicQueueTrackerPage() {
   const params = useParams<{ slug: string }>();
@@ -18,6 +25,14 @@ export default function PublicQueueTrackerPage() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [inCustomerApp, setInCustomerApp] = useState(false);
+  const [showAppPrompt, setShowAppPrompt] = useState(false);
+
+  useEffect(() => {
+    const appMode = isCustomerApp();
+    setInCustomerApp(appMode);
+    setShowAppPrompt(!appMode && !isAppPromptDismissed());
+  }, []);
 
   useEffect(() => {
     if (!slug || typeof window === "undefined") return;
@@ -41,6 +56,12 @@ export default function PublicQueueTrackerPage() {
         setData(res);
         setSessionKey((prev) => prev || res.session_key);
         setError(null);
+        upsertSavedBusiness({
+          slug,
+          business_name: res.business_name,
+          business_category: "business",
+          booking_enabled: true,
+        });
       } catch (err) {
         if (!opts?.silent) {
           setError(err instanceof ApiError ? err.message : "Could not load clinic queue.");
@@ -101,6 +122,31 @@ export default function PublicQueueTrackerPage() {
 
   return (
     <div className="mx-auto max-w-md px-4 py-8">
+      {!inCustomerApp && showAppPrompt && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#D4E2D9] bg-[#F4F8F5] px-3.5 py-2.5 text-xs">
+          <span className="font-medium text-[#1B4332]">Get the ZeroLeak App</span>
+          <div className="flex items-center gap-1.5">
+            <a
+              href={CUSTOMER_APK_URL}
+              download
+              className="rounded-full bg-[#1B4332] px-3 py-1 font-semibold text-white hover:bg-[#143326]"
+            >
+              Download APK
+            </a>
+            <button
+              type="button"
+              onClick={() => {
+                dismissAppPrompt();
+                setShowAppPrompt(false);
+              }}
+              className="rounded-full border border-[#D4E2D9] bg-white px-2.5 py-1 text-[#575049]"
+            >
+              Browser
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="mb-4 text-center">
         <p className="text-[11px] font-semibold uppercase tracking-wider text-[#1B4332]">
           Live Clinic Queue
@@ -111,7 +157,15 @@ export default function PublicQueueTrackerPage() {
         <p className="mt-1 text-xs text-[#6B645C]">
           {data.session_label} · {data.queue_date}
         </p>
-        <div className="mt-2">
+        <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+          {inCustomerApp && (
+            <Link
+              href="/app"
+              className="inline-flex items-center rounded-full border border-[#E5DEC9] bg-white px-3 py-1 text-xs font-medium text-[#1B4332] transition hover:bg-[#F8FBF9]"
+            >
+              ← All Businesses
+            </Link>
+          )}
           <Link
             href={`/b/${encodeURIComponent(slug)}?mode=chat`}
             className="inline-flex items-center rounded-full border border-[#E5DEC9] bg-white px-3 py-1 text-xs font-medium text-[#1B4332] transition hover:bg-[#F8FBF9]"

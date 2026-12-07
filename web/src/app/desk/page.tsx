@@ -12,10 +12,16 @@ import {
 } from "@/lib/api";
 import { usePolling } from "@/components/chat/usePolling";
 import { loginHref, useSession } from "@/lib/useSession";
+import { isReceptionApp } from "@/lib/mobileApp";
 
 export default function ReceptionistDeskPage() {
   const router = useRouter();
-  const { tenant, loading: sessionLoading } = useSession();
+  const { tenant, loading: sessionLoading, error: sessionError, refresh: refreshSession, logout } = useSession();
+  const [inReceptionApp, setInReceptionApp] = useState(false);
+
+  useEffect(() => {
+    setInReceptionApp(isReceptionApp());
+  }, []);
 
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [tenantId, setTenantId] = useState<string>("");
@@ -48,22 +54,19 @@ export default function ReceptionistDeskPage() {
       router.replace(loginHref("/desk"));
       return;
     }
+    setTenantId((prev) => prev || tenant.id);
+    setTenants((prev) => (prev.length ? prev : [tenant]));
     let active = true;
     (async () => {
       try {
         const list = await api.listTenants();
         if (!active) return;
-        setTenants(list);
         if (list.length > 0) {
+          setTenants(list);
           setTenantId((prev) => prev || list[0].id);
-        } else {
-          setLoading(false);
         }
-      } catch (err) {
-        if (active) {
-          setError(err instanceof ApiError ? err.message : "Could not load businesses.");
-          setLoading(false);
-        }
+      } catch {
+        // Fall back to the active session tenant if multi-business list fails.
       }
     })();
     return () => {
@@ -242,6 +245,64 @@ export default function ReceptionistDeskPage() {
     setTimeout(() => setCopiedLink(false), 2000);
   };
 
+  if (!sessionLoading && sessionError) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-[#FAF9F6] px-4">
+        <div className="w-full max-w-sm rounded-2xl border border-[#F2C6B8] bg-white p-6 text-center shadow-2xs">
+          <p className="text-sm font-semibold text-[#1F1C18]">Could not connect to server</p>
+          <p className="mt-1.5 text-xs text-[#6B645C]">{sessionError}</p>
+          <div className="mt-4 flex items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => void refreshSession()}
+              className="rounded-xl bg-[#1B4332] px-4 py-2 text-xs font-semibold text-white hover:bg-[#143326]"
+            >
+              Retry
+            </button>
+            <Link
+              href={loginHref("/desk")}
+              className="rounded-xl border border-[#E2D9CE] bg-white px-4 py-2 text-xs font-medium text-[#575049] hover:bg-[#FAF8F5]"
+            >
+              Sign in
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!sessionLoading && !tenant) {
+    return (
+      <div className="flex min-h-dvh flex-col items-center justify-center gap-3 bg-[#FAF9F6] px-4 text-center">
+        <p className="text-sm text-[#6B645C]">Redirecting to sign in…</p>
+        <Link
+          href={loginHref("/desk")}
+          className="rounded-xl bg-[#1B4332] px-4 py-2 text-xs font-semibold text-white hover:bg-[#143326]"
+        >
+          Sign in
+        </Link>
+      </div>
+    );
+  }
+
+  if (!loading && !snap && error) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-[#FAF9F6] px-4">
+        <div className="w-full max-w-sm rounded-2xl border border-[#F2C6B8] bg-white p-6 text-center shadow-2xs">
+          <p className="text-sm font-semibold text-[#1F1C18]">Could not load queue</p>
+          <p className="mt-1.5 text-xs text-[#6B645C]">{error}</p>
+          <button
+            type="button"
+            onClick={() => void loadQueue()}
+            className="mt-4 rounded-xl bg-[#1B4332] px-4 py-2 text-xs font-semibold text-white hover:bg-[#143326]"
+          >
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (sessionLoading || (loading && !snap)) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-[#FAF9F6] text-sm text-[#6B645C]">
@@ -305,12 +366,25 @@ export default function ReceptionistDeskPage() {
                 {snap.queue_paused ? "Resume" : "Pause"}
               </button>
             )}
-            <Link
-              href="/dashboard"
-              className="rounded-full border border-[#E2D9CE] bg-white px-3 py-1.5 text-xs font-medium text-[#575049] hover:bg-[#FAF8F5] hover:text-[#1F1C18]"
-            >
-              Admin Dashboard ↗
-            </Link>
+            {inReceptionApp ? (
+              <button
+                type="button"
+                onClick={async () => {
+                  await logout();
+                  router.replace("/login?next=/desk");
+                }}
+                className="rounded-full border border-[#E2D9CE] bg-white px-3 py-1.5 text-xs font-medium text-[#575049] hover:bg-[#FAF8F5] hover:text-[#1F1C18]"
+              >
+                Log out
+              </button>
+            ) : (
+              <Link
+                href="/dashboard"
+                className="rounded-full border border-[#E2D9CE] bg-white px-3 py-1.5 text-xs font-medium text-[#575049] hover:bg-[#FAF8F5] hover:text-[#1F1C18]"
+              >
+                Admin Dashboard ↗
+              </Link>
+            )}
           </div>
         </div>
       </header>

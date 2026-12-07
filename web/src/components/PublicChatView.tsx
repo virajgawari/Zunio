@@ -19,6 +19,13 @@ import {
 import { formatClock, formatSlotLabel, initials } from "@/components/chat/chatUtils";
 import { TypingIndicator } from "@/components/chat/TypingIndicator";
 import { usePolling } from "@/components/chat/usePolling";
+import {
+  CUSTOMER_APK_URL,
+  dismissAppPrompt,
+  isCustomerApp,
+  shouldShowApkDownloadPrompt,
+  upsertSavedBusiness,
+} from "@/lib/mobileApp";
 
 function starterPrompts(b: {
   booking_enabled?: boolean;
@@ -55,10 +62,12 @@ export function PublicChatView({
   slug,
   embedded = false,
   initialMode,
+  fromApp = false,
 }: {
   slug: string;
   embedded?: boolean;
   initialMode?: "choose" | "chat";
+  fromApp?: boolean;
 }) {
   const router = useRouter();
   const [entryMode, setEntryMode] = useState<"choose" | "chat">(
@@ -87,8 +96,19 @@ export function PublicChatView({
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [inCustomerApp, setInCustomerApp] = useState(false);
+  const [showAppPrompt, setShowAppPrompt] = useState(false);
+
+  useEffect(() => {
+    const appMode = isCustomerApp();
+    setInCustomerApp(appMode);
+    setShowAppPrompt(shouldShowApkDownloadPrompt());
+  }, []);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const didInitialScrollRef = useRef(false);
+  const lastMessageKeyRef = useRef("");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const persistQueuePhone = useCallback(
@@ -153,6 +173,14 @@ export function PublicChatView({
 
       const history = await api.getPublicChatHistory(slug, session.visitor_token);
       setMessages(history.messages);
+      upsertSavedBusiness({
+        slug: profile.slug || slug,
+        business_name: profile.business_name,
+        business_category: profile.business_category,
+        booking_enabled: profile.booking_enabled,
+        booking_mode: profile.booking_mode,
+        last_message: history.messages.at(-1)?.content,
+      });
       setLeadState(history.lead_state);
       setProposedSlots(history.proposed_slots);
       setInterestedService(history.interested_service);
@@ -192,15 +220,37 @@ export function PublicChatView({
     void bootstrap();
   }, [bootstrap]);
 
+  useEffect(() => {
+    if (!business || messages.length === 0) return;
+    const last = messages[messages.length - 1];
+    if (!last?.content) return;
+    upsertSavedBusiness({
+      slug: business.slug || slug,
+      business_name: business.business_name,
+      business_category: business.business_category,
+      booking_enabled: business.booking_enabled,
+      booking_mode: business.booking_mode,
+      last_message: last.content,
+    });
+  }, [business, messages, slug]);
+
   // Keep live token status & owner replies updated while chat is open.
   usePolling(
     async () => {
       if (!visitorToken || sending) return;
       try {
         const h = await api.getPublicChatHistory(slug, visitorToken);
-        setMessages((prev) =>
-          prev.some((m) => m.id.startsWith("temp-")) ? prev : h.messages
-        );
+        setMessages((prev) => {
+          if (prev.some((m) => m.id.startsWith("temp-"))) return prev;
+          if (
+            prev.length === h.messages.length &&
+            prev.at(-1)?.id === h.messages.at(-1)?.id &&
+            prev.at(-1)?.content === h.messages.at(-1)?.content
+          ) {
+            return prev;
+          }
+          return h.messages;
+        });
         setLeadState(h.lead_state);
         setProposedSlots(h.proposed_slots);
         setInterestedService(h.interested_service);
@@ -217,8 +267,23 @@ export function PublicChatView({
   );
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, sending, proposedSlots.length, queueToken?.status, queueToken?.token_number]);
+    if (entryMode !== "chat") return;
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const msgKey = `${messages.length}:${messages.at(-1)?.id ?? ""}`;
+    if (!didInitialScrollRef.current) {
+      el.scrollTop = el.scrollHeight;
+      didInitialScrollRef.current = true;
+      lastMessageKeyRef.current = msgKey;
+      return;
+    }
+    const isNearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+    const hasNewMessage = msgKey !== lastMessageKeyRef.current;
+    lastMessageKeyRef.current = msgKey;
+    if (sending || (hasNewMessage && isNearBottom)) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    }
+  }, [entryMode, messages, sending, proposedSlots.length, queueToken?.status, queueToken?.token_number]);
 
   useEffect(() => {
     setSelectedSlotIdx(0);
@@ -464,6 +529,39 @@ export function PublicChatView({
             </button>
           </div>
 
+          {!embedded && !inCustomerApp && showAppPrompt && (
+            <div
+              data-testid="qr-app-download-prompt"
+              className="mt-5 rounded-2xl border border-[#D4E2D9] bg-[#F4F8F5] p-4"
+            >
+              <p className="text-xs font-semibold text-[#1B4332]">
+                Want faster access next time?
+              </p>
+              <p className="mt-0.5 text-[11px] text-[#4E4842]">
+                Install the ZeroLeak Customer App to keep all your business chats and live tokens in one inbox.
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <a
+                  href={CUSTOMER_APK_URL}
+                  download
+                  className="inline-flex min-h-9 flex-1 items-center justify-center rounded-xl bg-[#1B4332] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#143326]"
+                >
+                  Download App (.apk)
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    dismissAppPrompt();
+                    setShowAppPrompt(false);
+                  }}
+                  className="inline-flex min-h-9 flex-1 items-center justify-center rounded-xl border border-[#D4E2D9] bg-white px-3 py-1.5 text-xs font-medium text-[#1F1C18] transition-colors hover:bg-[#FAF9F6]"
+                >
+                  Continue in Browser
+                </button>
+              </div>
+            </div>
+          )}
+
           {websiteHref && (
             <div className="mt-5 text-center">
               <a
@@ -482,37 +580,46 @@ export function PublicChatView({
   }
 
   return (
-    <div className="flex h-dvh w-full flex-col bg-[#FAF9F6]">
-      {/* Slim Full-Width Top Header */}
-      <header className="shrink-0 border-b border-[#EAE5DC] bg-white">
-        <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#1B4332] font-display text-xs font-semibold text-white">
+    <div className="flex h-dvh w-full flex-col overflow-hidden bg-[#EFEAE2]">
+      {/* Native Mobile Chat Header */}
+      <header className="shrink-0 bg-[#1B4332] pt-[env(safe-area-inset-top)] text-white shadow-xs">
+        <div className="mx-auto flex max-w-2xl items-center justify-between gap-2 px-2.5 py-2.5 sm:px-4">
+          <div className="flex min-w-0 items-center gap-2">
+            {(inCustomerApp || fromApp) && (
+              <Link
+                href="/app"
+                aria-label="Back to all businesses"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-base font-semibold text-white transition-colors hover:bg-white/10"
+              >
+                ←
+              </Link>
+            )}
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/15 font-display text-xs font-semibold text-white">
               {initials(business.business_name)}
             </div>
             <div className="min-w-0">
-              <h1 className="font-display truncate text-base font-semibold text-[#1F1C18]">
+              <h1 className="font-display truncate text-[15px] font-semibold leading-tight text-white">
                 {business.business_name}
               </h1>
-              <p className="flex items-center gap-1.5 truncate text-xs text-[#6B645C]">
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#2D6A4F]" />
+              <p className="flex items-center gap-1.5 truncate text-[11px] text-[#B7D7C5]">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#74C69D]" />
                 <span className="truncate capitalize">
                   {business.business_category} ·{" "}
                   {business.booking_enabled === false
-                    ? "Instant answers & prices"
-                    : "AI Assistant & Booking"}
+                    ? "Instant answers"
+                    : "AI Assistant"}
                 </span>
               </p>
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5">
             {!embedded && business.booking_enabled !== false && (
               <Link
                 href={`/q/${encodeURIComponent(slug)}`}
-                className="inline-flex min-h-9 items-center rounded-full border border-[#1B4332]/25 bg-[#F4F8F5] px-3 text-xs font-semibold text-[#1B4332] transition-colors hover:bg-[#E7F0EA]"
+                className="inline-flex min-h-8 items-center rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-white transition-colors hover:bg-white/25"
               >
-                Get Token
+                Token
               </Link>
             )}
             {websiteHref && (
@@ -520,9 +627,11 @@ export function PublicChatView({
                 href={websiteHref}
                 target="_blank"
                 rel="noopener noreferrer nofollow"
-                className="inline-flex min-h-9 items-center rounded-full border border-[#E2D9CE] px-3 text-xs font-medium text-[#1B4332] transition-colors hover:bg-[#FAF8F5]"
+                aria-label="Visit website"
+                title="Visit website"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-xs font-medium text-white transition-colors hover:bg-white/20"
               >
-                Website ↗
+                ↗
               </a>
             )}
             {embedded && (
@@ -530,7 +639,7 @@ export function PublicChatView({
                 type="button"
                 onClick={handleCloseEmbed}
                 aria-label="Close chat"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-[#6B645C] transition-colors hover:bg-[#EFEAE2] hover:text-[#1F1C18]"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/15 hover:text-white"
               >
                 <svg className="h-4 w-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8">
                   <path d="M5 5l10 10M15 5L5 15" strokeLinecap="round" />
@@ -646,12 +755,15 @@ export function PublicChatView({
         </div>
       )}
 
-      {/* Full-Screen Centered Message Stream */}
-      <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-6">
-        <div className="mx-auto max-w-3xl space-y-4">
+      {/* Chat Message Stream */}
+      <div
+        ref={scrollContainerRef}
+        className="flex-1 overflow-y-auto overscroll-contain px-3 py-3 sm:px-6"
+      >
+        <div className="mx-auto flex max-w-2xl flex-col gap-2">
           {/* Welcome bubble */}
           <div className="flex justify-start">
-            <div className="max-w-[85%] rounded-2xl rounded-bl-sm border border-[#EAE5DC] bg-white px-4 py-3 text-[14px] leading-relaxed text-[#1F1C18] shadow-2xs">
+            <div className="max-w-[82%] rounded-2xl rounded-bl-[4px] bg-white px-3.5 py-2 text-[15px] leading-snug text-[#1F1C18] shadow-[0_1px_1px_rgba(0,0,0,0.08)]">
               {business.welcome_message}
             </div>
           </div>
@@ -666,32 +778,35 @@ export function PublicChatView({
                 key={msg.id}
                 className={`flex flex-col ${isCustomer ? "items-end" : "items-start"}`}
               >
-                {msg.sender === "owner" && (
-                  <span className="mb-1 px-1 text-[11px] font-semibold text-[#C25934]">
-                    Team member · {business.business_name}
-                  </span>
-                )}
                 <div
-                  className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap ${
+                  className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-[15px] leading-snug whitespace-pre-wrap shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${
                     isCustomer
-                      ? "rounded-br-sm bg-[#1B4332] text-white shadow-2xs"
+                      ? "rounded-br-[4px] bg-[#1B4332] text-white"
                       : msg.sender === "owner"
-                        ? "rounded-bl-sm border border-[#F3C6B4] bg-[#FDF6F2] text-[#1F1C18] shadow-2xs"
-                        : "rounded-bl-sm border border-[#EAE5DC] bg-white text-[#1F1C18] shadow-2xs"
+                        ? "rounded-bl-[4px] bg-[#FFF4EE] text-[#1F1C18]"
+                        : "rounded-bl-[4px] bg-white text-[#1F1C18]"
                   }`}
                 >
+                  {msg.sender === "owner" && (
+                    <p className="mb-0.5 text-[11px] font-semibold text-[#C25934]">
+                      Team member
+                    </p>
+                  )}
                   <Linkify text={msg.content} />
                   <AttachmentCards attachments={msg.attachments} />
+                  <span
+                    className={`mt-1 block text-right text-[10px] leading-none ${
+                      isCustomer ? "text-white/70" : "text-[#7A7269]"
+                    }`}
+                  >
+                    {msg.id.startsWith("temp-")
+                      ? "Sending…"
+                      : formatClock(msg.created_at, business.timezone)}
+                  </span>
                 </div>
-                <span className="mt-1 px-1 text-[10px] text-[#6B645C]">
-                  {msg.id.startsWith("temp-")
-                    ? "Sending…"
-                    : formatClock(msg.created_at, business.timezone)}
-                  {!isCustomer && msg.sender === "ai" ? " · Assistant" : ""}
-                </span>
 
                 {hasCitations && (
-                  <div className="mt-1 max-w-[85%]">
+                  <div className="mt-1 max-w-[82%]">
                     <button
                       type="button"
                       data-testid="verified-price-proof-btn"
@@ -740,21 +855,21 @@ export function PublicChatView({
             );
           })}
 
-          {/* Inline Calendar Slot + Token Request Card */}
+          {/* Inline Calendar Slot + Token Request Bubble */}
           {showSlots && (
             <form
               onSubmit={handleBookToken}
               data-testid="inline-booking-card"
-              className="rounded-2xl border border-[#D4E2D9] bg-white p-4 shadow-sm sm:p-5"
+              className="max-w-[92%] self-start rounded-2xl rounded-bl-[4px] bg-white p-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.08)] sm:max-w-[85%] sm:p-4"
             >
-              <p className="text-xs font-semibold uppercase tracking-wider text-[#1B4332]">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#1B4332]">
                 Choose a Time &amp; Request Token
               </p>
               <p className="mt-0.5 text-xs text-[#6B645C]">
-                Pick an open slot from the calendar, add your details, and reception will issue your token.
+                Pick a slot, add your details, and reception will issue your token.
               </p>
 
-              <div className="mt-3 flex flex-wrap gap-2">
+              <div className="mt-2.5 flex flex-wrap gap-1.5">
                 {proposedSlots.map((slot, idx) => {
                   const selected = idx === selectedSlotIdx;
                   return (
@@ -762,7 +877,7 @@ export function PublicChatView({
                       key={`${slot.start_iso}-${idx}`}
                       type="button"
                       onClick={() => setSelectedSlotIdx(idx)}
-                      className={`min-h-9 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors ${
+                      className={`min-h-8 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
                         selected
                           ? "border-[#1B4332] bg-[#1B4332] text-white"
                           : "border-[#E2D9CE] bg-[#FCFBF9] text-[#1F1C18] hover:border-[#1B4332]"
@@ -774,7 +889,7 @@ export function PublicChatView({
                 })}
               </div>
 
-              <div data-testid="contact-form" className="mt-3.5 grid gap-2.5 sm:grid-cols-2">
+              <div data-testid="contact-form" className="mt-3 grid gap-2 sm:grid-cols-2">
                 <input
                   type="text"
                   required
@@ -785,7 +900,7 @@ export function PublicChatView({
                   placeholder="Your full name"
                   autoComplete="name"
                   maxLength={120}
-                  className="rounded-xl border border-[#E2D9CE] bg-[#FCFBF9] px-3 py-2 text-xs text-[#1F1C18] focus:border-[#1B4332] focus:outline-none"
+                  className="rounded-xl border border-[#E2D9CE] bg-[#FCFBF9] px-3 py-2 text-[16px] text-[#1F1C18] focus:border-[#1B4332] focus:outline-none sm:text-xs"
                 />
                 <input
                   type="tel"
@@ -799,7 +914,7 @@ export function PublicChatView({
                   inputMode="tel"
                   maxLength={32}
                   aria-invalid={phoneTyped && !phoneValid}
-                  className={`rounded-xl border bg-[#FCFBF9] px-3 py-2 text-xs text-[#1F1C18] focus:outline-none ${
+                  className={`rounded-xl border bg-[#FCFBF9] px-3 py-2 text-[16px] text-[#1F1C18] focus:outline-none sm:text-xs ${
                     phoneTyped && !phoneValid
                       ? "border-[#FCA5A5] focus:border-[#B91C1C]"
                       : "border-[#E2D9CE] focus:border-[#1B4332]"
@@ -817,13 +932,13 @@ export function PublicChatView({
                 onChange={(e) => setVisitReason(e.target.value)}
                 placeholder="Reason for visit (e.g., toothache, checkup, haircut)"
                 maxLength={500}
-                className="mt-2.5 w-full rounded-xl border border-[#E2D9CE] bg-[#FCFBF9] px-3 py-2 text-xs text-[#1F1C18] focus:border-[#1B4332] focus:outline-none"
+                className="mt-2 w-full rounded-xl border border-[#E2D9CE] bg-[#FCFBF9] px-3 py-2 text-[16px] text-[#1F1C18] focus:border-[#1B4332] focus:outline-none sm:text-xs"
               />
 
               <button
                 type="submit"
                 disabled={sending || !contactReady || !proposedSlots[selectedSlotIdx]}
-                className="mt-3 w-full rounded-xl bg-[#1B4332] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#143326] disabled:cursor-not-allowed disabled:opacity-50"
+                className="mt-2.5 w-full rounded-full bg-[#1B4332] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#143326] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {sending ? "Sending request…" : "Request Appointment & Token"}
               </button>
@@ -836,19 +951,19 @@ export function PublicChatView({
         </div>
       </div>
 
-      {/* Bottom Composer Dock */}
-      <div className="shrink-0 border-t border-[#EAE5DC] bg-white px-4 py-3 sm:px-6">
-        <div className="mx-auto max-w-3xl">
+      {/* Native Mobile Bottom Composer Dock */}
+      <div className="shrink-0 bg-[#EFEAE2] px-2.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-6">
+        <div className="mx-auto max-w-2xl">
           {/* Starter Prompts */}
           {messages.length === 0 && (
-            <div className="mb-2.5 flex flex-wrap gap-1.5">
+            <div className="mb-2 flex gap-2 overflow-x-auto pb-0.5">
               {starterPrompts(business).map((prompt) => (
                 <button
                   key={prompt}
                   type="button"
                   disabled={sending}
                   onClick={() => void handleSend(prompt)}
-                  className="rounded-full border border-[#E2D9CE] bg-[#FAF9F6] px-3 py-1.5 text-xs text-[#3D3832] transition-colors hover:border-[#1B4332] hover:bg-[#E8F3EC] hover:text-[#1B4332]"
+                  className="shrink-0 rounded-full bg-white/95 px-3.5 py-1.5 text-xs font-medium text-[#1B4332] shadow-[0_1px_1px_rgba(0,0,0,0.06)] transition-colors hover:bg-[#E8F3EC]"
                 >
                   {prompt}
                 </button>
@@ -859,7 +974,7 @@ export function PublicChatView({
           {error && (
             <div
               role="alert"
-              className="mb-2.5 rounded-xl border border-[#F5C2B4] bg-[#FDF2EE] px-3.5 py-2 text-xs text-[#9A3412]"
+              className="mb-2 rounded-xl border border-[#F5C2B4] bg-[#FDF2EE] px-3.5 py-2 text-xs text-[#9A3412]"
             >
               {error}
             </div>
@@ -867,7 +982,7 @@ export function PublicChatView({
 
           {/* Staged Image Preview */}
           {stagedPreviewUrl && stagedImage && (
-            <div className="mb-2 flex items-center gap-2.5 rounded-xl border border-[#E2D9CE] bg-[#FAF9F6] px-3 py-2">
+            <div className="mb-2 flex items-center gap-2.5 rounded-2xl bg-white px-3 py-2 shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
               <img
                 src={stagedPreviewUrl}
                 alt="Selected upload preview"
@@ -902,57 +1017,59 @@ export function PublicChatView({
               className="hidden"
               aria-label="Upload image"
             />
-            <button
-              type="button"
-              disabled={sending}
-              onClick={() => fileInputRef.current?.click()}
-              title="Attach image (prescription, photo, menu)"
-              aria-label="Attach image"
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#E2D9CE] bg-[#FAF9F6] text-[#575049] transition-colors hover:border-[#1B4332] hover:text-[#1B4332] disabled:opacity-50"
-            >
-              <svg
-                className="h-4 w-4"
-                viewBox="0 0 20 20"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.7"
+            <div className="flex min-w-0 flex-1 items-center gap-1 rounded-full bg-white px-2 py-1 shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
+              <button
+                type="button"
+                disabled={sending}
+                onClick={() => fileInputRef.current?.click()}
+                title="Attach image (prescription, photo, menu)"
+                aria-label="Attach image"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#575049] transition-colors hover:bg-[#FAF8F5] hover:text-[#1B4332] disabled:opacity-50"
               >
-                <rect x="3" y="4" width="14" height="12" rx="2" />
-                <circle cx="7.5" cy="8.5" r="1.2" fill="currentColor" stroke="none" />
-                <path d="M4.5 14l3.5-3.5 2.5 2.5 2-2 3 3" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </button>
-            <input
-              type="text"
-              aria-label="Message"
-              value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              placeholder={
-                stagedImage
-                  ? "Add a note about this image (optional)…"
-                  : business.booking_enabled === false
-                    ? "Ask a price, product, or timing…"
-                    : "Ask a price, upload a photo, or book a slot…"
-              }
-              disabled={sending}
-              className="flex-1 rounded-full border border-[#E2D9CE] bg-[#FAF9F6] px-4 py-2.5 text-[14px] text-[#1F1C18] placeholder-[#6B645C] focus:border-[#1B4332] focus:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1B4332]/30"
-            />
+                <svg
+                  className="h-4 w-4"
+                  viewBox="0 0 20 20"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                >
+                  <rect x="3" y="4" width="14" height="12" rx="2" />
+                  <circle cx="7.5" cy="8.5" r="1.2" fill="currentColor" stroke="none" />
+                  <path d="M4.5 14l3.5-3.5 2.5 2.5 2-2 3 3" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+              <input
+                type="text"
+                aria-label="Message"
+                value={inputText}
+                onChange={(e) => setInputText(e.target.value)}
+                placeholder={
+                  stagedImage
+                    ? "Add a note (optional)…"
+                    : "Message"
+                }
+                disabled={sending}
+                className="min-w-0 flex-1 bg-transparent px-1.5 py-1.5 text-[16px] leading-5 text-[#1F1C18] placeholder-[#7A7269] focus:outline-none"
+              />
+            </div>
             <button
               type="submit"
+              aria-label="Send"
               disabled={sending || (!inputText.trim() && !stagedImage)}
-              className="rounded-full bg-[#1B4332] px-5 py-2.5 text-[13px] font-semibold text-white transition-colors hover:bg-[#143326] disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#1B4332] text-white shadow-[0_1px_2px_rgba(0,0,0,0.12)] transition-colors hover:bg-[#143326] disabled:cursor-not-allowed disabled:opacity-50"
             >
-              Send
+              <svg className="h-4 w-4 translate-x-0.5" viewBox="0 0 20 20" fill="currentColor">
+                <path d="M2.94 2.94a.75.75 0 0 1 .78-.18l13.5 5a.75.75 0 0 1 0 1.4l-13.5 5a.75.75 0 0 1-.98-.92L4.28 10 2.74 6.76a.75.75 0 0 1 .2-3.82ZM5.6 10.75l-1.08 2.27L14.4 9.5 4.52 5.98 5.6 8.25h4.65a.75.75 0 0 1 0 1.5H5.6Z" />
+              </svg>
             </button>
           </form>
-          <p className="mt-1.5 text-center text-[10px] text-[#6B645C]">
-            Powered by ZeroLeak · Verified Price &amp; Booking Assistant
-            {/clinic|dental|dentist|doctor|medical|health|hospital|physio|derma|ayurveda|homeopath|therap/i.test(
-              business.business_category || ""
-            )
-              ? " · Not medical advice"
-              : ""}
-          </p>
+          {/clinic|dental|dentist|doctor|medical|health|hospital|physio|derma|ayurveda|homeopath|therap/i.test(
+            business.business_category || ""
+          ) && (
+            <p className="mt-1 text-center text-[10px] text-[#7A7269]">
+              Not medical advice
+            </p>
+          )}
         </div>
       </div>
     </div>

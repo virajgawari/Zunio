@@ -41,6 +41,8 @@ export function TopNav() {
     pathname.startsWith("/b/") ||
     pathname.startsWith("/q/") ||
     pathname.startsWith("/embed/") ||
+    pathname === "/app" ||
+    pathname.startsWith("/app/") ||
     pathname === "/desk" ||
     pathname.startsWith("/desk/") ||
     pathname === "/admin" ||

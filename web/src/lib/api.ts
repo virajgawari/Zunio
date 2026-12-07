@@ -370,6 +370,16 @@ export interface PublicBusinessProfile {
   location?: { latitude: number; longitude: number; address?: string | null } | null;
 }
 
+export interface PublicBusinessSummary {
+  slug: string;
+  business_name: string;
+  business_category: string;
+  business_type?: BusinessType;
+  booking_enabled?: boolean;
+  booking_mode?: BookingMode | string;
+  welcome_message: string;
+}
+
 export interface PublicVisitorSession {
   visitor_token: string;
   token_type: string;
@@ -737,7 +747,7 @@ export const api = {
 
   logout: () => request<{ status: string }>("/api/auth/logout", { method: "POST" }),
 
-  me: () => request<Tenant>("/api/auth/me"),
+  me: (init?: RequestInit) => request<Tenant>("/api/auth/me", init),
 
   listTenants: () => request<Tenant[]>("/api/onboarding/tenants"),
 
@@ -1026,6 +1036,14 @@ export const api = {
     request<unknown>("/api/auth/stop-impersonation", { method: "POST" }),
 
   getAdminOverview: () => request<AdminOverviewResponse>("/api/admin/overview"),
+
+  listPublicBusinesses: (q?: string, limit = 30) => {
+    const qs = new URLSearchParams();
+    if (q && q.trim()) qs.set("q", q.trim());
+    if (limit) qs.set("limit", String(limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<{ businesses: PublicBusinessSummary[] }>(`/api/public/businesses${suffix}`);
+  },
 
   getPublicBusiness: (slug: string) =>
     request<PublicBusinessProfile>(`/api/public/${encodeURIComponent(slug)}`),

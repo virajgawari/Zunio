@@ -7,6 +7,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
 import { useSession } from "@/lib/useSession";
 import { api, ApiError } from "@/lib/api";
+import { isReceptionApp } from "@/lib/mobileApp";
 import { PageFadeIn } from "@/components/ui/MotionPrimitives";
 
 const inputClass =
@@ -24,8 +25,15 @@ function LoginForm() {
   const reduce = useReducedMotion();
   const router = useRouter();
   const params = useSearchParams();
-  const next = safeNext(params.get("next"));
-  const { tenant, loading: sessionLoading } = useSession();
+  const [inReceptionApp, setInReceptionApp] = useState(false);
+
+  useEffect(() => {
+    setInReceptionApp(isReceptionApp());
+  }, []);
+
+  const rawNext = params.get("next");
+  const next = inReceptionApp ? "/desk" : safeNext(rawNext);
+  const { tenant, loading: sessionLoading, refresh } = useSession({ required: false });
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -44,6 +52,7 @@ function LoginForm() {
     setError(null);
     try {
       await api.login({ email: email.trim(), password });
+      await refresh();
       router.replace(next);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -71,11 +80,20 @@ function LoginForm() {
       </div>
 
       <PageFadeIn className="relative mx-auto w-full max-w-md">
-      <Link href="/" className="mb-6 block text-center">
-        <span className="font-display text-2xl font-semibold tracking-tight text-[#1F1C18]">
-          ZeroLeak
-        </span>
-      </Link>
+      {inReceptionApp ? (
+        <div className="mb-6 text-center">
+          <span className="font-display text-2xl font-semibold tracking-tight text-[#1F1C18]">
+            ZeroLeak Desk
+          </span>
+          <p className="mt-1 text-xs text-[#6B645C]">Receptionist Sign-In</p>
+        </div>
+      ) : (
+        <Link href="/" className="mb-6 block text-center">
+          <span className="font-display text-2xl font-semibold tracking-tight text-[#1F1C18]">
+            ZeroLeak
+          </span>
+        </Link>
+      )}
 
       <section className="card-elevated rounded-3xl p-6 sm:p-8">
         <h1 className="font-display text-xl font-semibold tracking-tight text-[#1F1C18]">
@@ -165,12 +183,14 @@ function LoginForm() {
           </motion.button>
         </form>
 
-        <p className="mt-5 text-center text-sm text-[#6B645C]">
-          New here?{" "}
-          <Link href="/onboarding" className="font-semibold text-[#1B4332] hover:underline">
-            Set up your business
-          </Link>
-        </p>
+        {!inReceptionApp && (
+          <p className="mt-5 text-center text-sm text-[#6B645C]">
+            New here?{" "}
+            <Link href="/onboarding" className="font-semibold text-[#1B4332] hover:underline">
+              Set up your business
+            </Link>
+          </p>
+        )}
       </section>
       </PageFadeIn>
     </main>

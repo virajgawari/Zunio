@@ -16,9 +16,9 @@ from datetime import date, datetime
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.schemas import ChatAttachment, ChatTurn, TimeSlot
@@ -117,6 +117,20 @@ class PublicBusinessProfile(BaseModel):
     products_enabled: bool = False
     website_url: str | None = None
     location: dict[str, Any] | None = None
+
+
+class PublicBusinessSummary(BaseModel):
+    slug: str
+    business_name: str
+    business_category: str
+    business_type: str = "services"
+    booking_enabled: bool = True
+    booking_mode: str = "time_slots"
+    welcome_message: str
+
+
+class PublicBusinessListResponse(BaseModel):
+    businesses: list[PublicBusinessSummary] = Field(default_factory=list)
 
 
 def _welcome_message(tenant: Tenant) -> str:
@@ -429,6 +443,59 @@ def _format_slot_human(start_iso: str, timezone_name: str) -> str:
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
+
+
+@router.get("/businesses", response_model=PublicBusinessListResponse)
+async def list_public_businesses(
+    request: Request,
+    q: str | None = None,
+    limit: int = Query(default=30, ge=1, le=50),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    limiter: SlidingWindowRateLimiter = Depends(get_public_rate_limiter),
+) -> PublicBusinessListResponse:
+    """List public businesses for the generic customer app directory."""
+    allowed, retry_after = limiter.check(
+        f"pub-dir:{extract_client_ip(request, settings=settings)}",
+        limit=60,
+        window_seconds=60.0,
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many requests. Please wait a moment.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    stmt = select(Tenant).where(Tenant.public_slug.is_not(None))
+    search = (q or "").strip()
+    if search:
+        pattern = f"%{search}%"
+        stmt = stmt.where(
+            or_(
+                Tenant.business_name.ilike(pattern),
+                Tenant.business_category.ilike(pattern),
+                Tenant.public_slug.ilike(pattern),
+            )
+        )
+    stmt = stmt.order_by(Tenant.business_name.asc()).limit(limit)
+    rows = (await db.execute(stmt)).scalars().all()
+
+    return PublicBusinessListResponse(
+        businesses=[
+            PublicBusinessSummary(
+                slug=row.public_slug or "",
+                business_name=row.business_name,
+                business_category=row.business_category,
+                business_type=normalize_business_type(getattr(row, "business_type", None)),
+                booking_enabled=booking_on(row),
+                booking_mode=getattr(row, "booking_mode", None) or "time_slots",
+                welcome_message=_welcome_message(row),
+            )
+            for row in rows
+            if row.public_slug
+        ]
+    )
 
 
 @router.get("/{slug}", response_model=PublicBusinessProfile)
