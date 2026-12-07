@@ -8,15 +8,15 @@
 
 ## Executive Verdict: **READY for Invite-Only Pilot (after Ops/Dashboard setup) · NOT YET Open Public Signup**
 
-The core multi-agent RAG, booking, Critic guardrail, and HITL inbox engine is strong, and **all P0 backend security, billing, trial-expiry, crawl/upload/test-chat abuse caps, SQL token-cap, and pilot-gating code fixes are now implemented**. Remaining blockers before external users are operational/dashboard tasks (Resend custom domain, Neon migrations, Render deploy, Vercel legal env vars) and remaining P1 UI polish (`widget.js`, onboarding state bugs).
+The core multi-agent RAG, booking, Critic guardrail, and HITL inbox engine is strong, and **all P0 and P1 code blockers** (security, billing, trial-expiry, crawl/upload/test-chat abuse caps, SQL token-cap, pilot-gating, `widget.js`, homepage feature flags, onboarding state/map pin/timezone, and legal page placeholders) are implemented, with **Neon PostgreSQL migrations applied and verified**. Remaining blockers before external users are operational/dashboard tasks (Resend custom domain, Vercel `NEXT_PUBLIC_LEGAL_*` env vars, Render/GitHub Secrets audit).
 
 | Category | Current Status | Notes / Remaining Work |
 | --- | :---: | --- |
 | **Security & Auth** | **FIXED (Code)** | `require_tenant_owner` added to `/api/chat/*` & `/select-plan`; `/register` ignores `plan_tier`, supports `INVITE_CODE`, and rate-limits `/register` & `/login`. |
 | **Billing & Abuse Caps** | **FIXED (Code)** | Trials expire in `assert_billing_active` + cron sweep; crawl/upload/test-chat caps & `is_test` isolation implemented; SQL `func.sum` token cap implemented. |
-| **Infrastructure & Email** | **OPS PENDING** | `render.yaml` updated to `plan: starter`. Still need Resend verified domain, `migrate.py --apply --verify` on Neon, and Render/GitHub Secrets audit. |
-| **UI & Funnel Logic** | **PARTIAL** | `BILLING_LIVE` pilot mode, `middleware.ts` exemptions, and Admin USD+INR combined/per-business costing added. `widget.js` (`P1-1`) & onboarding state bugs (`P1-3`) remain. |
-| **Legal & Compliance** | **PARTIAL** | `/privacy` sub-processors & 7-day deletion + clinic disclaimer added. Set `NEXT_PUBLIC_LEGAL_*` env vars in Vercel and remove any remaining `[Owner: ...]` notes. |
+| **Infrastructure & Email** | **OPS PENDING** | `render.yaml` updated to `plan: starter` and `migrate.py --apply --verify` is done on Neon. Still need Resend verified domain and Render/GitHub Secrets audit. |
+| **UI & Funnel Logic** | **FIXED (Code)** | `BILLING_LIVE` pilot mode, `middleware.ts` exemptions, Admin USD+INR costing, `widget.js` (`P1-1`), marketing flags (`P1-2`), and onboarding state/map pin/timezone (`P1-3`) are fixed. |
+| **Legal & Compliance** | **OPS PENDING** | `/privacy` sub-processors, 7-day deletion, and clinic disclaimer added; `[Owner: ...]` notes removed. Set `NEXT_PUBLIC_LEGAL_*` env vars in Vercel. |
 
 ---
 
@@ -219,9 +219,9 @@ Track these 5 metrics during the 14-day pilot:
 | **P0-3** | **DONE** | Gate Website Crawl (`start_website_crawl`) and Knowledge Upload (`onboarding.py`) with `assert_billing_active`, `not is_suspended`, trial page cap (10 pages), daily crawl limit (2/day), chunk caps, and max upload size (5 MB). | `backend/app/api/catalog.py`, `backend/app/api/onboarding.py`, `web/src/components/onboarding/WebsiteCrawlPanel.tsx` |
 | **P0-4** | **DONE** | Add Test Chat message limit (30/trial or 20/day), `is_test` lead isolation (exclude from Inbox/Chaser/ROI), `"Show test chats"` toggle, and a "Reset Test Chat" button. | `backend/app/api/chat.py`, `backend/app/api/cron.py`, `backend/app/api/dashboard.py`, `web/src/app/chat/page.tsx`, `web/src/app/dashboard/page.tsx` |
 | **P0-5** | **DONE** | Fix `check_monthly_token_cap` to aggregate in SQL instead of loading all monthly `Message` rows into RAM. | `backend/app/core/rate_limit.py` |
-| **P0-6** | **PARTIAL** | Code done (`render.yaml` set to `starter`, `/privacy` sub-processors + 7-day deletion + clinic disclaimer). **Ops pending:** set `NEXT_PUBLIC_LEGAL_*` in Vercel, remove `[Owner: ...]` placeholders, verify Resend custom domain, run `migrate.py --apply --verify` on Neon, deploy Render. | `web/src/lib/site.ts`, `web/src/app/privacy/page.tsx`, `web/src/app/terms/page.tsx`, `render.yaml`, Vercel/Render/Resend dashboards |
-| **P1-1** | **OPEN** | Fix `widget.js` `<head>` crash and mobile left-edge clipping (`G-37`). | `web/public/widget.js` |
-| **P1-2** | **PARTIAL** | `BILLING_LIVE` pilot flag wired in backend & Step 3 UI. Remaining: align marketing homepage copy with `WHATSAPP_COMING_SOON` / `GCAL_COMING_SOON` (`G-02`). | `web/src/components/home/marketing/*`, `web/src/app/onboarding/page.tsx` |
-| **P1-3** | **OPEN** | Fix Onboarding Step 1/3/4 state bugs, `LocationPicker` z-index + pin save, and `chatUtils.ts` timezone formatting (`G-14`..`G-19`, `XC-06`). | `web/src/app/onboarding/page.tsx`, `BusinessProfileForm.tsx`, `LocationPicker.tsx`, `chatUtils.ts` |
+| **P0-6** | **PARTIAL** | Code done (`render.yaml` set to `starter`, `/privacy` sub-processors + 7-day deletion + clinic disclaimer, `[Owner: ...]` placeholders removed, `migrate.py --apply --verify` done on Neon). **Ops pending:** set `NEXT_PUBLIC_LEGAL_*` in Vercel, verify Resend custom domain, confirm Render/Vercel deploy. | `web/src/lib/site.ts`, `web/src/app/privacy/page.tsx`, `web/src/app/terms/page.tsx`, `render.yaml`, Vercel/Render/Resend dashboards |
+| **P1-1** | **DONE** | Fix `widget.js` `<head>` crash and mobile left-edge clipping (`G-37`). | `web/public/widget.js` |
+| **P1-2** | **DONE** | `BILLING_LIVE` pilot flag wired in backend & Step 3 UI, and marketing homepage copy gated on `WHATSAPP_COMING_SOON` / `GCAL_COMING_SOON` (`G-02`). | `web/src/components/home/marketing/*`, `web/src/app/onboarding/page.tsx` |
+| **P1-3** | **DONE** | Fix Onboarding Step 1/3/4 state bugs, `LocationPicker` z-index + pin save, and `chatUtils.ts` timezone formatting (`G-14`..`G-19`, `XC-06`). | `web/src/app/onboarding/page.tsx`, `BusinessProfileForm.tsx`, `LocationPicker.tsx`, `chatUtils.ts` |
 | **P1-4** | **DONE** | Exempt `/b/*`, `/embed/*`, `/widget.js`, `/api/public/*` from `SITE_GATE` and add `INVITE_CODE` signup gate for invite-only pilot. | `web/src/middleware.ts`, `backend/app/api/auth.py` |
 | **P2-1** | **OPEN** | Wire real Razorpay Subscriptions Checkout & Dodo Payments Checkout before turning on self-serve paid signups. | `backend/app/services/billing.py`, `backend/app/api/webhooks_billing.py`, `web/src/app/onboarding/page.tsx` |
