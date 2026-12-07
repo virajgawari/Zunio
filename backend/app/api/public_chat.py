@@ -12,17 +12,17 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, UploadFile, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.schemas import ChatAttachment
+from app.agents.schemas import ChatAttachment, ChatTurn, TimeSlot
 from app.services.attachments import parse_attachments
-from app.agents.schemas import ChatTurn
 from app.core.auth import VisitorClaims, require_visitor_session
 from app.core.config import Settings, get_settings
 from app.core.db import get_db
@@ -40,6 +40,8 @@ from app.core.models import (
     LeadState,
     Message,
     MessageDirection,
+    QueueToken,
+    QueueTokenStatus,
     Tenant,
 )
 from app.core.orchestrator import OrchestratorResult, process_inbound_message
@@ -50,7 +52,12 @@ from app.core.rate_limit import (
     extract_client_ip,
     rate_limiter,
 )
-from app.core.state_machine import BillingInactiveError
+from app.core.state_machine import BillingInactiveError, transition_lead
+from app.services.gcal import (
+    CalendarNotConnectedError,
+    GoogleCalendarService,
+    book_local_appointment,
+)
 from app.services.llm_client import AllProvidersFailedError
 from app.services.notify import (
     OwnerEmail,
@@ -59,14 +66,29 @@ from app.services.notify import (
     email_configured,
     send_owner_email,
 )
+from app.services.queue import (
+    get_tenant_sessions,
+    request_token,
+    resolve_active_session,
+)
+from app.services.vision import (
+    ALLOWED_IMAGE_MIME_TYPES,
+    MAX_IMAGE_BYTES,
+    extract_image_context,
+)
 
 router = APIRouter(prefix="/api/public", tags=["public-chat"])
 
 OrchestratorCallable = Callable[..., Awaitable[OrchestratorResult]]
+VisionExtractorCallable = Callable[[bytes, str, str], Awaitable[tuple[str, str]]]
 
 
 def get_public_orchestrator_fn() -> OrchestratorCallable:
     return process_inbound_message
+
+
+def get_vision_extractor_fn() -> VisionExtractorCallable:
+    return extract_image_context
 
 
 def get_public_rate_limiter() -> SlidingWindowRateLimiter:
@@ -87,6 +109,7 @@ class PublicBusinessProfile(BaseModel):
     welcome_message: str
     business_type: str = "services"
     booking_enabled: bool = True
+    booking_mode: str = "time_slots"
     products_enabled: bool = False
     website_url: str | None = None
     location: dict[str, Any] | None = None
@@ -139,10 +162,31 @@ class PublicAppointmentSummary(BaseModel):
     currency: str = "INR"
 
 
+class PublicChatTokenSummary(BaseModel):
+    id: uuid.UUID
+    status: str
+    token_number: int | None = None
+    session_key: str
+    session_label: str
+    queue_date: date
+    notes: str | None = None
+    people_ahead: int | None = None
+    est_wait_minutes: int | None = None
+
+
 class PublicChatMessageRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     customer_name: str | None = Field(default=None, max_length=120)
     customer_phone: str | None = Field(default=None, max_length=32)
+
+
+class PublicBookTokenRequest(BaseModel):
+    slot_start_iso: str = Field(min_length=10, max_length=64)
+    slot_end_iso: str = Field(min_length=10, max_length=64)
+    customer_name: str = Field(min_length=1, max_length=120)
+    customer_phone: str = Field(min_length=6, max_length=32)
+    reason: str | None = Field(default=None, max_length=500)
+    service_name: str | None = Field(default=None, max_length=120)
 
 
 class PublicChatMessageResponse(BaseModel):
@@ -159,6 +203,7 @@ class PublicChatMessageResponse(BaseModel):
     interested_service: str | None = None
     proposed_slots: list[PublicChatSlotItem] = Field(default_factory=list)
     appointment: PublicAppointmentSummary | None = None
+    queue_token: PublicChatTokenSummary | None = None
     cited_sources: list[PublicCitationItem] = Field(default_factory=list)
     messages: list[PublicChatMessageItem] = Field(default_factory=list)
 
@@ -174,6 +219,7 @@ class PublicChatHistoryResponse(BaseModel):
     interested_service: str | None = None
     proposed_slots: list[PublicChatSlotItem] = Field(default_factory=list)
     appointment: PublicAppointmentSummary | None = None
+    queue_token: PublicChatTokenSummary | None = None
     messages: list[PublicChatMessageItem] = Field(default_factory=list)
 
 
@@ -295,7 +341,9 @@ async def _get_latest_appointment(
         .where(
             Appointment.tenant_id == tenant_id,
             Appointment.lead_id == lead_id,
-            Appointment.status == AppointmentStatus.CONFIRMED,
+            Appointment.status.in_(
+                [AppointmentStatus.CONFIRMED, AppointmentStatus.PENDING_APPROVAL]
+            ),
         )
         .order_by(Appointment.created_at.desc())
         .limit(1)
@@ -312,6 +360,66 @@ async def _get_latest_appointment(
         quoted_price=float(appt.quoted_price) if appt.quoted_price is not None else None,
         currency=appt.currency,
     )
+
+
+async def _get_latest_queue_token(
+    db: AsyncSession, *, tenant: Tenant, lead_id: uuid.UUID
+) -> PublicChatTokenSummary | None:
+    stmt = (
+        select(QueueToken)
+        .where(
+            QueueToken.tenant_id == tenant.id,
+            QueueToken.lead_id == lead_id,
+        )
+        .order_by(QueueToken.created_at.desc())
+        .limit(1)
+    )
+    row = (await db.execute(stmt)).scalar_one_or_none()
+    if row is None:
+        return None
+
+    sessions = get_tenant_sessions(tenant)
+    session_label = next(
+        (s["label"] for s in sessions if s["key"] == row.session_key),
+        row.session_key.title(),
+    )
+    people_ahead: int | None = None
+    est_wait: int | None = None
+    if row.status == QueueTokenStatus.WAITING.value and row.token_number is not None:
+        ahead_stmt = select(func.count(QueueToken.id)).where(
+            QueueToken.tenant_id == tenant.id,
+            QueueToken.queue_date == row.queue_date,
+            QueueToken.session_key == row.session_key,
+            QueueToken.status == QueueTokenStatus.WAITING.value,
+            QueueToken.token_number < row.token_number,
+        )
+        people_ahead = int((await db.execute(ahead_stmt)).scalar_one() or 0)
+        avg_min = max(1, int(getattr(tenant, "avg_token_minutes", 10) or 10))
+        est_wait = (people_ahead + 1) * avg_min
+
+    return PublicChatTokenSummary(
+        id=row.id,
+        status=row.status,
+        token_number=row.token_number,
+        session_key=row.session_key,
+        session_label=session_label,
+        queue_date=row.queue_date,
+        notes=row.notes,
+        people_ahead=people_ahead,
+        est_wait_minutes=est_wait,
+    )
+
+
+def _format_slot_human(start_iso: str, timezone_name: str) -> str:
+    try:
+        tz = ZoneInfo(timezone_name or "Asia/Kolkata")
+    except ZoneInfoNotFoundError:
+        tz = ZoneInfo("Asia/Kolkata")
+    try:
+        dt = datetime.fromisoformat(start_iso.replace("Z", "+00:00")).astimezone(tz)
+        return dt.strftime("%a %d %b, %I:%M %p")
+    except ValueError:
+        return start_iso
 
 
 # ---------------------------------------------------------------------------
@@ -349,6 +457,7 @@ async def get_public_business_profile(
         welcome_message=_welcome_message(tenant),
         business_type=normalize_business_type(getattr(tenant, "business_type", None)),
         booking_enabled=booking_on(tenant),
+        booking_mode=getattr(tenant, "booking_mode", None) or "time_slots",
         products_enabled=products_on(tenant),
         website_url=getattr(tenant, "website_url", None),
         location=(
@@ -402,6 +511,7 @@ async def get_public_chat_history(
 
     messages = await _list_public_messages(db, tenant_id=tenant.id, lead_id=lead.id)
     appt = await _get_latest_appointment(db, tenant_id=tenant.id, lead_id=lead.id)
+    token_summary = await _get_latest_queue_token(db, tenant=tenant, lead_id=lead.id)
     return PublicChatHistoryResponse(
         slug=tenant.public_slug or slug,
         visitor_id=visitor.visitor_id,
@@ -413,23 +523,25 @@ async def get_public_chat_history(
         interested_service=lead.interested_service,
         proposed_slots=_serialize_slots(lead.proposed_slots),
         appointment=appt,
+        queue_token=token_summary,
         messages=messages,
     )
 
 
-@router.post("/{slug}/messages", response_model=PublicChatMessageResponse)
-async def send_public_chat_message(
+async def _run_public_message_turn(
+    *,
     slug: str,
-    payload: PublicChatMessageRequest,
+    text_body: str,
+    customer_name: str | None,
+    customer_phone: str | None,
     request: Request,
     background_tasks: BackgroundTasks,
-    visitor: VisitorClaims = Depends(require_visitor_session),
-    db: AsyncSession = Depends(get_db),
-    settings: Settings = Depends(get_settings),
-    limiter: SlidingWindowRateLimiter = Depends(get_public_rate_limiter),
-    orchestrator_fn: OrchestratorCallable = Depends(get_public_orchestrator_fn),
+    visitor: VisitorClaims,
+    db: AsyncSession,
+    settings: Settings,
+    limiter: SlidingWindowRateLimiter,
+    orchestrator_fn: OrchestratorCallable,
 ) -> PublicChatMessageResponse:
-    """Process a public customer message through the deterministic multi-agent pipeline."""
     tenant = await _get_tenant_by_slug_or_404(db, slug)
     if visitor.tenant_id != tenant.id or not visitor.visitor_id.startswith("web_"):
         raise HTTPException(
@@ -457,14 +569,8 @@ async def send_public_chat_message(
         limiter=limiter,
     )
 
-    text_body = payload.message.strip()
-    if not text_body:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Message cannot be empty.",
-        )
-    cleaned_name = (payload.customer_name or "").strip() or None
-    raw_phone = (payload.customer_phone or "").strip()
+    cleaned_name = (customer_name or "").strip() or None
+    raw_phone = (customer_phone or "").strip()
     contact_phone = normalize_phone(raw_phone) if raw_phone else None
     if raw_phone and contact_phone is None:
         raise HTTPException(
@@ -494,7 +600,6 @@ async def send_public_chat_message(
         await db.flush()
     else:
         if cleaned_name and (contact_phone or not lead.customer_name):
-            # The contact form (name + phone) is an explicit correction; a bare name only fills a gap.
             lead.customer_name = cleaned_name
         if contact_phone:
             lead.contact_phone = contact_phone
@@ -550,7 +655,6 @@ async def send_public_chat_message(
             build_booking_email(tenant=tenant, lead=lead, appointment=result.appointment)
         )
     if lead.state == LeadState.ESCALATED and result.status == "skipped_paused":
-        # Owner was already alerted when this lead first escalated.
         owner_notified = notify_enabled
     response_contact_phone = effective_contact_phone(lead)
 
@@ -560,6 +664,7 @@ async def send_public_chat_message(
 
     messages = await _list_public_messages(db, tenant_id=tenant.id, lead_id=lead.id)
     appt = await _get_latest_appointment(db, tenant_id=tenant.id, lead_id=lead.id)
+    token_summary = await _get_latest_queue_token(db, tenant=tenant, lead_id=lead.id)
     latest_citations: list[PublicCitationItem] = []
     for msg in reversed(messages):
         if msg.direction != MessageDirection.INBOUND:
@@ -580,6 +685,265 @@ async def send_public_chat_message(
         interested_service=lead.interested_service,
         proposed_slots=_serialize_slots(lead.proposed_slots),
         appointment=appt,
+        queue_token=token_summary,
         cited_sources=latest_citations,
+        messages=messages,
+    )
+
+
+@router.post("/{slug}/messages", response_model=PublicChatMessageResponse)
+async def send_public_chat_message(
+    slug: str,
+    payload: PublicChatMessageRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    visitor: VisitorClaims = Depends(require_visitor_session),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    limiter: SlidingWindowRateLimiter = Depends(get_public_rate_limiter),
+    orchestrator_fn: OrchestratorCallable = Depends(get_public_orchestrator_fn),
+) -> PublicChatMessageResponse:
+    """Process a public customer message through the deterministic multi-agent pipeline."""
+    text_body = payload.message.strip()
+    if not text_body:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Message cannot be empty.",
+        )
+    return await _run_public_message_turn(
+        slug=slug,
+        text_body=text_body,
+        customer_name=payload.customer_name,
+        customer_phone=payload.customer_phone,
+        request=request,
+        background_tasks=background_tasks,
+        visitor=visitor,
+        db=db,
+        settings=settings,
+        limiter=limiter,
+        orchestrator_fn=orchestrator_fn,
+    )
+
+
+@router.post("/{slug}/messages/image", response_model=PublicChatMessageResponse)
+async def send_public_chat_image(
+    slug: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    image: UploadFile = File(...),
+    message: str = Form(default=""),
+    customer_name: str | None = Form(default=None),
+    customer_phone: str | None = Form(default=None),
+    visitor: VisitorClaims = Depends(require_visitor_session),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    limiter: SlidingWindowRateLimiter = Depends(get_public_rate_limiter),
+    orchestrator_fn: OrchestratorCallable = Depends(get_public_orchestrator_fn),
+    vision_fn: VisionExtractorCallable = Depends(get_vision_extractor_fn),
+) -> PublicChatMessageResponse:
+    """Extract factual details from a customer-uploaded image and route through chat."""
+    content_type = (image.content_type or "").strip().lower()
+    if content_type not in ALLOWED_IMAGE_MIME_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Unsupported image format. Please upload a JPG, PNG, or WebP image.",
+        )
+    raw_bytes = await image.read(MAX_IMAGE_BYTES + 1)
+    if not raw_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Uploaded image is empty.",
+        )
+    if len(raw_bytes) > MAX_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Image is too large. Maximum allowed size is 5 MB.",
+        )
+
+    caption = message.strip()
+    try:
+        extracted, _provider = await vision_fn(raw_bytes, content_type, caption)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except AllProvidersFailedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not read that image right now. Please describe it in text instead.",
+        ) from exc
+
+    stored_text = (
+        f"{caption}\n\n[Image details extracted: {extracted}]"
+        if caption
+        else f"[Customer shared an image]\n[Image details extracted: {extracted}]"
+    )
+    return await _run_public_message_turn(
+        slug=slug,
+        text_body=stored_text,
+        customer_name=customer_name,
+        customer_phone=customer_phone,
+        request=request,
+        background_tasks=background_tasks,
+        visitor=visitor,
+        db=db,
+        settings=settings,
+        limiter=limiter,
+        orchestrator_fn=orchestrator_fn,
+    )
+
+
+@router.post("/{slug}/book-token", response_model=PublicChatMessageResponse)
+async def book_public_token(
+    slug: str,
+    payload: PublicBookTokenRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    visitor: VisitorClaims = Depends(require_visitor_session),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    limiter: SlidingWindowRateLimiter = Depends(get_public_rate_limiter),
+) -> PublicChatMessageResponse:
+    """Reserve a calendar slot and issue a pending-approval token for the reception desk."""
+    tenant = await _get_tenant_by_slug_or_404(db, slug)
+    if visitor.tenant_id != tenant.id or not visitor.visitor_id.startswith("web_"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Visitor session does not match this business.",
+        )
+
+    await enforce_chat_guardrails(
+        db,
+        tenant=tenant,
+        request=request,
+        settings=settings,
+        limiter=limiter,
+    )
+
+    cleaned_name = payload.customer_name.strip()
+    if not cleaned_name:
+        raise HTTPException(status_code=422, detail="Please enter your name.")
+    contact_phone = normalize_phone(payload.customer_phone.strip())
+    if contact_phone is None:
+        raise HTTPException(status_code=422, detail="Enter a valid mobile number.")
+
+    lead_res = await db.execute(
+        select(Lead).where(
+            Lead.tenant_id == tenant.id,
+            Lead.customer_phone == visitor.visitor_id,
+        )
+    )
+    lead = lead_res.scalar_one_or_none()
+    if lead is None:
+        lead = Lead(
+            id=uuid.uuid4(),
+            tenant_id=tenant.id,
+            customer_phone=visitor.visitor_id,
+            customer_name=cleaned_name,
+            contact_phone=contact_phone,
+            preferred_language="en",
+            state=LeadState.QUALIFYING,
+            proposed_slots=[],
+        )
+        db.add(lead)
+        await db.flush()
+    else:
+        lead.customer_name = cleaned_name
+        lead.contact_phone = contact_phone
+
+    service_name = (payload.service_name or lead.interested_service or "Appointment").strip()
+    reason_clean = (payload.reason or "").strip()
+    slot = TimeSlot(start_iso=payload.slot_start_iso, end_iso=payload.slot_end_iso)
+    slot_human = _format_slot_human(slot.start_iso, tenant.timezone or "Asia/Kolkata")
+    combined_notes = f"{service_name} · {slot_human}" + (f" · {reason_clean}" if reason_clean else "")
+
+    cal_svc = GoogleCalendarService(settings=settings)
+    try:
+        appt_row = await cal_svc.book_appointment(
+            db,
+            tenant=tenant,
+            lead=lead,
+            slot=slot,
+            service_name=service_name,
+            notes=combined_notes,
+        )
+    except CalendarNotConnectedError:
+        appt_row = await book_local_appointment(
+            db,
+            tenant=tenant,
+            lead=lead,
+            slot=slot,
+            service_name=service_name,
+            notes=combined_notes,
+        )
+
+    active_sess = resolve_active_session(tenant)
+    await request_token(
+        db,
+        tenant,
+        customer_name=cleaned_name,
+        customer_phone=contact_phone,
+        session_key=active_sess["key"],
+        source="web",
+        lead_id=lead.id,
+        notes=combined_notes,
+    )
+
+    lead.proposed_slots = []
+    if lead.state != LeadState.BOOKED:
+        transition_lead(lead, LeadState.BOOKED)
+
+    inbound_summary = f"Requested {slot_human}" + (f" ({reason_clean})" if reason_clean else "")
+    reply_text = (
+        f"Your appointment request for {slot_human} has been sent to {tenant.business_name}. "
+        "You'll see your token number right here as soon as reception accepts it."
+    )
+    db.add(
+        Message(
+            id=uuid.uuid4(),
+            tenant_id=tenant.id,
+            lead_id=lead.id,
+            direction=MessageDirection.INBOUND,
+            content=inbound_summary,
+        )
+    )
+    db.add(
+        Message(
+            id=uuid.uuid4(),
+            tenant_id=tenant.id,
+            lead_id=lead.id,
+            direction=MessageDirection.OUTBOUND,
+            content=reply_text,
+            agent_name="3_booking",
+            critic_verdict="approved",
+        )
+    )
+
+    if email_configured(settings):
+        background_tasks.add_task(
+            send_owner_email,
+            build_booking_email(tenant=tenant, lead=lead, appointment=appt_row),
+            settings=settings,
+        )
+
+    await db.commit()
+
+    messages = await _list_public_messages(db, tenant_id=tenant.id, lead_id=lead.id)
+    appt = await _get_latest_appointment(db, tenant_id=tenant.id, lead_id=lead.id)
+    token_summary = await _get_latest_queue_token(db, tenant=tenant, lead_id=lead.id)
+    return PublicChatMessageResponse(
+        slug=tenant.public_slug or slug,
+        visitor_id=visitor.visitor_id,
+        customer_name=lead.customer_name,
+        contact_phone=effective_contact_phone(lead),
+        needs_contact=False,
+        owner_notified=False,
+        preferred_language=lead.preferred_language or "en",
+        status="replied",
+        reply_text=reply_text,
+        lead_state=lead.state,
+        interested_service=lead.interested_service,
+        proposed_slots=[],
+        appointment=appt,
+        queue_token=token_summary,
+        cited_sources=[],
         messages=messages,
     )

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, type PublicQueueResponse } from "@/lib/api";
@@ -17,7 +18,6 @@ export default function PublicQueueTrackerPage() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [clinicWaUrl, setClinicWaUrl] = useState<string | null>(null);
 
   useEffect(() => {
     if (!slug || typeof window === "undefined") return;
@@ -64,7 +64,7 @@ export default function PublicQueueTrackerPage() {
     setSubmitting(true);
     setError(null);
     try {
-      const res = await api.requestPublicToken(slug, {
+      await api.requestPublicToken(slug, {
         customer_name: name.trim(),
         customer_phone: phone.trim(),
         session_key: sessionKey || data?.session_key,
@@ -73,7 +73,6 @@ export default function PublicQueueTrackerPage() {
       if (typeof window !== "undefined") {
         window.localStorage.setItem(`zl_queue_phone_${slug}`, phone.trim());
       }
-      setClinicWaUrl(res.clinic_wa_me_url);
       await load({ silent: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not request token.");
@@ -112,6 +111,14 @@ export default function PublicQueueTrackerPage() {
         <p className="mt-1 text-xs text-[#6B645C]">
           {data.session_label} · {data.queue_date}
         </p>
+        <div className="mt-2">
+          <Link
+            href={`/b/${encodeURIComponent(slug)}`}
+            className="inline-flex items-center rounded-full border border-[#E5DEC9] bg-white px-3 py-1 text-xs font-medium text-[#1B4332] transition hover:bg-[#F8FBF9]"
+          >
+            ← Open Assistant Chat
+          </Link>
+        </div>
       </div>
 
       {/* Session Picker */}
@@ -174,19 +181,9 @@ export default function PublicQueueTrackerPage() {
                 Pending Reception Approval
               </span>
               <p className="mt-2 text-sm text-[#1F1C18]">
-                Your request is with the clinic receptionist. Your token number will appear here
-                automatically once approved.
+                Your request is with reception. Your token number will appear here automatically
+                once accepted.
               </p>
-              {clinicWaUrl && (
-                <a
-                  href={clinicWaUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="mt-3 inline-block rounded-xl bg-[#25D366] px-4 py-2 text-xs font-semibold text-white"
-                >
-                  Confirm on Clinic WhatsApp ↗
-                </a>
-              )}
             </div>
           ) : data.my_token.status === "called" ? (
             <div className="text-center">

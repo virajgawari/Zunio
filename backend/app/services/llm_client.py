@@ -68,6 +68,18 @@ def _is_configured(api_key: str) -> bool:
     return bool(key) and not key.startswith("your-")
 
 
+def _dedupe_models(models: list[str]) -> list[str]:
+    """Strip whitespace, drop empty entries, and deduplicate preserving order."""
+    seen: set[str] = set()
+    result: list[str] = []
+    for raw in models:
+        cleaned = raw.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            result.append(cleaned)
+    return result
+
+
 _HTTP: httpx.AsyncClient | None = None
 _HTTP_LOOP: asyncio.AbstractEventLoop | None = None
 
@@ -160,6 +172,7 @@ class MultiProviderLLMClient:
         api_key: str,
         base_url: str,
         model: str,
+        max_tokens: int,
         system_prompt: str,
         user_prompt: str,
         response_schema: type[T],
@@ -184,6 +197,7 @@ class MultiProviderLLMClient:
         payload = {
             "model": model,
             "temperature": temperature,
+            "max_tokens": max_tokens,
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": enforced_system},
@@ -217,6 +231,51 @@ class MultiProviderLLMClient:
             "total_tokens": int(raw_usage.get("total_tokens", 0) or 0),
         }
         return LLMResult(data=parsed, provider=provider, model=model, token_usage=usage)
+
+    async def _call_openai_compat_with_fallback(
+        self,
+        *,
+        provider: Literal["groq", "openrouter"],
+        api_key: str,
+        base_url: str,
+        candidate_models: list[str],
+        max_tokens: int,
+        system_prompt: str,
+        user_prompt: str,
+        response_schema: type[T],
+        temperature: float,
+    ) -> LLMResult[T]:
+        last_exc: Exception | None = None
+        for idx, candidate in enumerate(candidate_models):
+            try:
+                return await self._call_openai_compat(
+                    provider=provider,
+                    api_key=api_key,
+                    base_url=base_url,
+                    model=candidate,
+                    max_tokens=max_tokens,
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    response_schema=response_schema,
+                    temperature=temperature,
+                )
+            except Exception as exc:
+                last_exc = exc
+                if isinstance(exc, LLMProviderError) and (
+                    "HTTP 401" in str(exc) or "HTTP 403" in str(exc)
+                ):
+                    raise
+                if idx + 1 < len(candidate_models):
+                    logger.warning(
+                        "%s model '%s' failed (%s); falling back to '%s'",
+                        provider,
+                        candidate,
+                        exc,
+                        candidate_models[idx + 1],
+                    )
+        if isinstance(last_exc, LLMProviderError):
+            raise last_exc
+        raise LLMProviderError(provider, str(last_exc)) from last_exc
 
     async def _invoke_provider(
         self,
@@ -263,39 +322,36 @@ class MultiProviderLLMClient:
         if provider == "groq":
             if not _is_configured(self.settings.groq_api_key):
                 raise LLMProviderError("groq", "GROQ_API_KEY not configured.")
-            try:
-                return await self._call_openai_compat(
-                    provider="groq",
-                    api_key=self.settings.groq_api_key,
-                    base_url=self.settings.groq_base_url,
-                    model=model,
-                    system_prompt=system_prompt,
-                    user_prompt=user_prompt,
-                    response_schema=response_schema,
-                    temperature=temperature,
+            if tier == "fast":
+                candidate_models = _dedupe_models(
+                    [model, "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
                 )
-            except LLMProviderError as exc:
-                if "model_not_found" in str(exc) and model != "qwen/qwen3.8-27b":
-                    return await self._call_openai_compat(
-                        provider="groq",
-                        api_key=self.settings.groq_api_key,
-                        base_url=self.settings.groq_base_url,
-                        model="qwen/qwen3.8-27b",
-                        system_prompt=system_prompt,
-                        user_prompt=user_prompt,
-                        response_schema=response_schema,
-                        temperature=temperature,
-                    )
-                raise
+            else:
+                candidate_models = _dedupe_models(
+                    [model, "openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
+                )
+            return await self._call_openai_compat_with_fallback(
+                provider="groq",
+                api_key=self.settings.groq_api_key,
+                base_url=self.settings.groq_base_url,
+                candidate_models=candidate_models,
+                max_tokens=self.settings.groq_max_tokens,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                response_schema=response_schema,
+                temperature=temperature,
+            )
 
         if provider == "openrouter":
             if not _is_configured(self.settings.openrouter_api_key):
                 raise LLMProviderError("openrouter", "OPENROUTER_API_KEY not configured.")
-            return await self._call_openai_compat(
+            candidate_models = _dedupe_models([model, "openrouter/free"])
+            return await self._call_openai_compat_with_fallback(
                 provider="openrouter",
                 api_key=self.settings.openrouter_api_key,
                 base_url=self.settings.openrouter_base_url,
-                model=model,
+                candidate_models=candidate_models,
+                max_tokens=self.settings.openrouter_max_tokens,
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
                 response_schema=response_schema,

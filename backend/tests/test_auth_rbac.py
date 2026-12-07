@@ -103,6 +103,7 @@ def _build_client(
     auth_required: bool = True,
     founder_email: str = "founder@zeroleak.ai",
     founder_secret: str = "super-admin-secret",
+    invite_code: str = "",
 ) -> TestClient:
     settings = Settings(
         app_env="production" if auth_required else "development",
@@ -110,6 +111,7 @@ def _build_client(
         secret_key="test-jwt-signing-secret-32-bytes-long",
         founder_admin_email=founder_email,
         founder_admin_secret=founder_secret,
+        invite_code=invite_code,
     )
     app = create_app()
 
@@ -480,3 +482,29 @@ def test_cookie_session_me_and_logout() -> None:
     assert SESSION_COOKIE_NAME not in client.cookies
     assert client.get("/api/auth/me").status_code == 401
     assert client.get("/api/onboarding/tenants").status_code == 401
+
+
+def test_unlimited_tester_registration_skips_invite_and_payment() -> None:
+    from app.services.billing import FOUNDER_UNLIMITED_SUBSCRIPTION_ID, is_unlimited_account
+
+    db = _AuthTestDB()
+    client = _build_client(db, auth_required=True, invite_code="PILOT-ONLY")
+
+    res = client.post(
+        "/api/auth/register",
+        json={
+            "business_name": "Viraj Test Clinic",
+            "owner_name": "Viraj",
+            "owner_email": "viraj.gawari28@gmail.com",
+            "owner_whatsapp_phone": "+919820000088",
+            "password": "viraj2026",
+        },
+    )
+    assert res.status_code == 201
+    body = res.json()
+    assert body["tenant"]["plan_status"] == "active"
+    assert body["tenant"]["plan_tier"] == "business"
+    assert len(db.tenants) == 1
+    tenant = db.tenants[0]
+    assert tenant.billing_subscription_id == FOUNDER_UNLIMITED_SUBSCRIPTION_ID
+    assert is_unlimited_account(tenant) is True

@@ -8,7 +8,11 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
-from app.api.public_chat import get_public_orchestrator_fn, get_public_rate_limiter
+from app.api.public_chat import (
+    get_public_orchestrator_fn,
+    get_public_rate_limiter,
+    get_vision_extractor_fn,
+)
 from app.core.config import Settings, get_settings
 from app.core.db import get_db
 from app.core.models import (
@@ -21,6 +25,8 @@ from app.core.models import (
     Message,
     MessageDirection,
     PlanStatus,
+    QueueToken,
+    QueueTokenStatus,
     Tenant,
 )
 from app.core.orchestrator import OrchestratorResult
@@ -52,6 +58,7 @@ class _PublicChatDB:
         self.leads: list[Lead] = []
         self.messages: list[Message] = []
         self.appointments: list[Appointment] = []
+        self.queue_tokens: list[QueueToken] = []
 
     def add(self, obj: object) -> None:
         if isinstance(obj, Lead):
@@ -68,6 +75,12 @@ class _PublicChatDB:
             if obj.id is None:
                 obj.id = uuid.uuid4()
             self.appointments.append(obj)
+        elif isinstance(obj, QueueToken):
+            if obj.id is None:
+                obj.id = uuid.uuid4()
+            if obj.created_at is None:
+                obj.created_at = datetime.now(UTC)
+            self.queue_tokens.append(obj)
 
     async def flush(self) -> None:
         return None
@@ -153,6 +166,35 @@ class _PublicChatDB:
                     and (lid is None or a.lead_id == lid)
                 ]
             )
+
+        if "FROM queue_tokens" in sql:
+            tid = next((v for k, v in params.items() if "tenant_id" in k), None)
+            lid = next((v for k, v in params.items() if "lead_id" in k), None)
+            if "count(" in sql.lower():
+                return _FakeResult(
+                    [
+                        sum(
+                            1
+                            for q in self.queue_tokens
+                            if (tid is None or q.tenant_id == tid)
+                            and q.status == QueueTokenStatus.WAITING.value
+                            and q.token_number is not None
+                            and q.token_number < min(
+                                (qt.token_number for qt in self.queue_tokens if qt.lead_id == lid and qt.token_number),
+                                default=0,
+                            )
+                        )
+                    ]
+                )
+            matched = [
+                q
+                for q in self.queue_tokens
+                if (tid is None or q.tenant_id == tid)
+                and (lid is None or q.lead_id == lid)
+            ]
+            if "DESC" in sql:
+                matched = list(reversed(matched))
+            return _FakeResult(matched)
 
         return _FakeResult([])
 
@@ -486,3 +528,100 @@ def test_public_profile_location_only_when_allowed() -> None:
     t.location_enabled = True
     t.latitude = t.longitude = None
     assert _public_body(t)["location"] is None
+
+
+def test_public_chat_image_upload_extracts_context_and_rejects_bad_mime(monkeypatch) -> None:
+    captured: list[str] = []
+
+    async def _img_orch(session, *, tenant, lead, message_text, recent_history=None, **_kwargs):
+        captured.append(message_text)
+        reply = "I see you shared a prescription for dental cleaning."
+        session.add(
+            Message(
+                id=uuid.uuid4(),
+                tenant_id=tenant.id,
+                lead_id=lead.id,
+                direction=MessageDirection.OUTBOUND,
+                content=reply,
+                critic_verdict="approved",
+            )
+        )
+        lead.state = LeadState.QUALIFYING
+        return OrchestratorResult(
+            status="replied",
+            reply_text=reply,
+            lead_state=LeadState.QUALIFYING,
+            source_agent="2_rag",
+            critic_verdict="approved",
+        )
+
+    async def _fake_vision(raw_bytes: bytes, mime_type: str, caption: str) -> tuple[str, str]:
+        assert len(raw_bytes) > 0
+        assert mime_type == "image/png"
+        return "- Dental prescription: Teeth Scaling", "gemini"
+
+    client, headers, _db, _t, _sent = _contact_client(_img_orch, monkeypatch)
+    client.app.dependency_overrides[get_vision_extractor_fn] = lambda: _fake_vision
+
+    bad_res = client.post(
+        "/api/public/glow-salon/messages/image",
+        files={"image": ("bad.txt", b"hello", "text/plain")},
+        data={"message": "check this"},
+        headers=headers,
+    )
+    assert bad_res.status_code == 422
+
+    ok_res = client.post(
+        "/api/public/glow-salon/messages/image",
+        files={"image": ("rx.png", b"\x89PNG\r\n\x1a\nfake", "image/png")},
+        data={"message": "What is the price for this?"},
+        headers=headers,
+    )
+    assert ok_res.status_code == 200
+    assert len(captured) == 1
+    assert "What is the price for this?" in captured[0]
+    assert "Dental prescription: Teeth Scaling" in captured[0]
+
+
+def test_public_book_token_creates_appointment_and_live_token(monkeypatch) -> None:
+    async def _noop_orch(session, *, tenant, lead, message_text, recent_history=None, **_kwargs):
+        return OrchestratorResult(
+            status="replied",
+            reply_text="ok",
+            lead_state=lead.state,
+            critic_verdict="approved",
+        )
+
+    client, headers, db, _t, _sent = _contact_client(_noop_orch, monkeypatch)
+    res = client.post(
+        "/api/public/glow-salon/book-token",
+        json={
+            "slot_start_iso": "2026-12-08T10:30:00+05:30",
+            "slot_end_iso": "2026-12-08T11:00:00+05:30",
+            "customer_name": "Rohan",
+            "customer_phone": "9820012345",
+            "reason": "Toothache checkup",
+            "service_name": "Dental Consultation",
+        },
+        headers=headers,
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["lead_state"] == "BOOKED"
+    assert body["appointment"] is not None
+    assert body["appointment"]["service_name"] == "Dental Consultation"
+    assert body["queue_token"] is not None
+    assert body["queue_token"]["status"] == "pending_approval"
+    assert body["queue_token"]["token_number"] is None
+    assert "Toothache checkup" in (body["queue_token"]["notes"] or "")
+
+    # Simulate receptionist approving token on /desk
+    db.queue_tokens[0].status = QueueTokenStatus.WAITING.value
+    db.queue_tokens[0].token_number = 7
+
+    hist = client.get("/api/public/glow-salon/history", headers=headers)
+    assert hist.status_code == 200
+    h_body = hist.json()
+    assert h_body["queue_token"]["status"] == "waiting"
+    assert h_body["queue_token"]["token_number"] == 7
+    assert h_body["queue_token"]["people_ahead"] == 0

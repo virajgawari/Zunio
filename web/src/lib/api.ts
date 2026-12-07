@@ -59,6 +59,7 @@ export interface Tenant {
   created_at: string | null;
   business_type?: BusinessType;
   booking_enabled?: boolean;
+  booking_mode?: BookingMode | string;
   products_enabled?: boolean;
   location_enabled?: boolean;
   website_url?: string | null;
@@ -106,6 +107,7 @@ export interface ProfileUpdatePayload {
   business_category?: string;
   business_type?: BusinessType;
   booking_enabled?: boolean;
+  booking_mode?: BookingMode | string;
   products_enabled?: boolean;
   location_enabled?: boolean;
   website_url?: string | null;
@@ -354,6 +356,7 @@ export interface PublicBusinessProfile {
   welcome_message: string;
   business_type?: BusinessType;
   booking_enabled?: boolean;
+  booking_mode?: BookingMode | string;
   products_enabled?: boolean;
   website_url?: string | null;
   location?: { latitude: number; longitude: number; address?: string | null } | null;
@@ -385,6 +388,18 @@ export interface PublicChatMessageItem {
   created_at: string | null;
 }
 
+export interface PublicChatTokenSummary {
+  id: string;
+  status: string;
+  token_number: number | null;
+  session_key: string;
+  session_label: string;
+  queue_date: string;
+  notes: string | null;
+  people_ahead: number | null;
+  est_wait_minutes: number | null;
+}
+
 export interface PublicChatHistoryResponse {
   slug: string;
   visitor_id: string;
@@ -396,6 +411,7 @@ export interface PublicChatHistoryResponse {
   interested_service: string | null;
   proposed_slots: WebChatSlotItem[];
   appointment: WebChatAppointmentSummary | null;
+  queue_token?: PublicChatTokenSummary | null;
   messages: PublicChatMessageItem[];
 }
 
@@ -413,6 +429,7 @@ export interface PublicChatMessageResponse {
   interested_service: string | null;
   proposed_slots: WebChatSlotItem[];
   appointment: WebChatAppointmentSummary | null;
+  queue_token?: PublicChatTokenSummary | null;
   cited_sources: PublicCitationItem[];
   messages: PublicChatMessageItem[];
 }
@@ -641,11 +658,12 @@ export interface AdminPlanPatch {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const isForm = typeof FormData !== "undefined" && init?.body instanceof FormData;
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
     credentials: "include",
     headers: {
-      "Content-Type": "application/json",
+      ...(isForm ? {} : { "Content-Type": "application/json" }),
       ...(init?.headers ?? {}),
     },
     cache: "no-store",
@@ -1021,6 +1039,44 @@ export const api = {
     payload: { message: string; customer_name?: string; customer_phone?: string }
   ) =>
     request<PublicChatMessageResponse>(`/api/public/${encodeURIComponent(slug)}/messages`, {
+      method: "POST",
+      headers: { "X-Visitor-Token": visitorToken },
+      body: JSON.stringify(payload),
+    }),
+
+  sendPublicChatImage: (
+    slug: string,
+    visitorToken: string,
+    payload: { file: File; message?: string; customer_name?: string; customer_phone?: string }
+  ) => {
+    const form = new FormData();
+    form.append("image", payload.file);
+    if (payload.message) form.append("message", payload.message);
+    if (payload.customer_name) form.append("customer_name", payload.customer_name);
+    if (payload.customer_phone) form.append("customer_phone", payload.customer_phone);
+    return request<PublicChatMessageResponse>(
+      `/api/public/${encodeURIComponent(slug)}/messages/image`,
+      {
+        method: "POST",
+        headers: { "X-Visitor-Token": visitorToken },
+        body: form,
+      }
+    );
+  },
+
+  bookPublicToken: (
+    slug: string,
+    visitorToken: string,
+    payload: {
+      slot_start_iso: string;
+      slot_end_iso: string;
+      customer_name: string;
+      customer_phone: string;
+      reason?: string;
+      service_name?: string;
+    }
+  ) =>
+    request<PublicChatMessageResponse>(`/api/public/${encodeURIComponent(slug)}/book-token`, {
       method: "POST",
       headers: { "X-Visitor-Token": visitorToken },
       body: JSON.stringify(payload),

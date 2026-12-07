@@ -141,6 +141,7 @@ function DashboardContent() {
   const [sendingReply, setSendingReply] = useState(false);
   const [openCitationMsgId, setOpenCitationMsgId] = useState<string | null>(null);
   const [showQrKit, setShowQrKit] = useState(false);
+  const [showRoiDetails, setShowRoiDetails] = useState(false);
   const [activeTab, setActiveTab] = useState<"inbox" | "appointments">("inbox");
   const [mobileShowThread, setMobileShowThread] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -443,40 +444,24 @@ function DashboardContent() {
             </div>
 
             {overview.tenant.public_slug && (
-              <>
-                <button
-                  type="button"
-                  data-testid="toggle-qr-kit-btn"
-                  onClick={() => setShowQrKit((prev) => !prev)}
-                  className={`rounded-full px-4 py-1.5 text-xs font-semibold transition-colors ${
-                    showQrKit
-                      ? "bg-[#1F1C18] text-white"
-                      : "bg-[#E8F3EC] text-[#1B4332] hover:bg-[#D8ECDF]"
-                  }`}
-                >
-                  {showQrKit ? "Hide QR & Link" : "Share Link & QR"}
-                </button>
-                <Link
-                  href={`/b/${overview.tenant.public_slug}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="rounded-full border border-[#E2D9CE] bg-white px-3.5 py-1.5 text-xs font-medium text-[#3D3832] transition-colors hover:bg-[#FCFBF9]"
-                >
-                  Booking Page ↗
-                </Link>
-              </>
+              <button
+                type="button"
+                data-testid="toggle-qr-kit-btn"
+                onClick={() => setShowQrKit((prev) => !prev)}
+                className={`rounded-full px-4 py-1.5 text-xs font-semibold transition-colors ${
+                  showQrKit
+                    ? "bg-[#1F1C18] text-white"
+                    : "bg-[#E8F3EC] text-[#1B4332] hover:bg-[#D8ECDF]"
+                }`}
+              >
+                {showQrKit ? "Hide QR & Link" : "Share Link & QR"}
+              </button>
             )}
             <Link
               href="/desk"
-              className="rounded-full bg-[#1B4332] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#143326]"
+              className="rounded-full bg-[#1B4332] px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#143326]"
             >
-              Token Desk
-            </Link>
-            <Link
-              href={`/chat?tenant=${overview.tenant.id}`}
-              className="rounded-full border border-[#E2D9CE] bg-white px-3.5 py-1.5 text-xs font-medium text-[#3D3832] transition-colors hover:bg-[#FCFBF9]"
-            >
-              Test Chat
+              Reception Desk ↗
             </Link>
           </div>
         )}
@@ -562,83 +547,96 @@ function DashboardContent() {
               timezone={overview.tenant.timezone}
             />
 
-            {/* Plain-count ROI strip */}
-            <dl
-              data-testid="roi-strip"
-              className="grid grid-cols-1 divide-y divide-[#EFEAE2] border-t border-[#EFEAE2] bg-[#FCFBF9] lg:grid-cols-4 lg:divide-x lg:divide-y-0"
-            >
-              <SpringCard delay={0} className="flex items-center justify-between gap-3 px-5 py-3.5 transition-colors hover:bg-white">
-                <div>
-                  <dt className="flex items-center gap-1.5 text-[11px] font-semibold text-[#1B4332]">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#2D6A4F]" />
-                    <span>Bookings While You Were Closed</span>
-                  </dt>
-                  <p className="mt-0.5 text-[11px] text-[#6B645C]">
-                    {overview.stats.confirmed_appointments ?? 0} confirmed bookings in total
-                  </p>
-                </div>
-                <dd
-                  data-testid="roi-after-hours-count"
-                  className="font-mono text-xl font-semibold tabular text-[#1B4332]"
-                >
-                  {overview.stats.after_hours_bookings_count ?? 0}
-                </dd>
-              </SpringCard>
+            {/* Collapsible AI Guardrail Details */}
+            <div className="border-t border-[#EFEAE2] bg-[#FCFBF9] px-5 py-2.5">
+              <button
+                type="button"
+                onClick={() => setShowRoiDetails((prev) => !prev)}
+                className="flex w-full items-center justify-between text-xs font-medium text-[#575049] hover:text-[#1F1C18]"
+              >
+                <span>{showRoiDetails ? "Hide AI Guardrail Details" : "Show AI Guardrail Details"}</span>
+                <span className="text-[10px]">{showRoiDetails ? "▲" : "▼"}</span>
+              </button>
+            </div>
 
-              <SpringCard delay={0.05} className="flex items-center justify-between gap-3 px-5 py-3.5 transition-colors hover:bg-white">
-                <div>
-                  <dt className="flex items-center gap-1.5 text-[11px] font-semibold text-[#C25934]">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#C25934]" />
-                    <span>Price Checks Blocked</span>
-                  </dt>
-                  <p className="mt-0.5 text-[11px] text-[#6B645C]">
-                    Replies held back because the price didn&apos;t match your saved info
-                  </p>
-                </div>
-                <dd
-                  data-testid="roi-guardrails-count"
-                  className="font-mono text-xl font-semibold tabular text-[#C25934]"
-                >
-                  {overview.stats.price_guardrails_triggered ?? 0}
-                </dd>
-              </SpringCard>
+            {showRoiDetails && (
+              <dl
+                data-testid="roi-strip"
+                className="grid grid-cols-1 divide-y divide-[#EFEAE2] border-t border-[#EFEAE2] bg-[#FCFBF9] lg:grid-cols-4 lg:divide-x lg:divide-y-0"
+              >
+                <SpringCard delay={0} className="flex items-center justify-between gap-3 px-5 py-3.5 transition-colors hover:bg-white">
+                  <div>
+                    <dt className="flex items-center gap-1.5 text-[11px] font-semibold text-[#1B4332]">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#2D6A4F]" />
+                      <span>Bookings While You Were Closed</span>
+                    </dt>
+                    <p className="mt-0.5 text-[11px] text-[#6B645C]">
+                      {overview.stats.confirmed_appointments ?? 0} confirmed bookings in total
+                    </p>
+                  </div>
+                  <dd
+                    data-testid="roi-after-hours-count"
+                    className="font-mono text-xl font-semibold tabular text-[#1B4332]"
+                  >
+                    {overview.stats.after_hours_bookings_count ?? 0}
+                  </dd>
+                </SpringCard>
 
-              <SpringCard delay={0.1} className="flex items-center justify-between gap-3 px-5 py-3.5 transition-colors hover:bg-white">
-                <div>
-                  <dt className="flex items-center gap-1.5 text-[11px] font-semibold text-[#3D3832]">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#1B4332]" />
-                    <span>Verified Price Replies</span>
-                  </dt>
-                  <p className="mt-0.5 text-[11px] text-[#6B645C]">
-                    Checked against your saved knowledge
-                  </p>
-                </div>
-                <dd
-                  data-testid="roi-verified-replies"
-                  className="font-mono text-xl font-semibold tabular text-[#1F1C18]"
-                >
-                  {overview.stats.verified_replies_count ?? 0}
-                </dd>
-              </SpringCard>
+                <SpringCard delay={0.05} className="flex items-center justify-between gap-3 px-5 py-3.5 transition-colors hover:bg-white">
+                  <div>
+                    <dt className="flex items-center gap-1.5 text-[11px] font-semibold text-[#C25934]">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#C25934]" />
+                      <span>Price Checks Blocked</span>
+                    </dt>
+                    <p className="mt-0.5 text-[11px] text-[#6B645C]">
+                      Replies held back because the price didn&apos;t match your saved info
+                    </p>
+                  </div>
+                  <dd
+                    data-testid="roi-guardrails-count"
+                    className="font-mono text-xl font-semibold tabular text-[#C25934]"
+                  >
+                    {overview.stats.price_guardrails_triggered ?? 0}
+                  </dd>
+                </SpringCard>
 
-              <SpringCard delay={0.15} className="flex items-center justify-between gap-3 px-5 py-3.5 transition-colors hover:bg-white">
-                <div>
-                  <dt className="flex items-center gap-1.5 text-[11px] font-semibold text-[#3D3832]">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#28559A]" />
-                    <span>Appointment Reminders Sent</span>
-                  </dt>
-                  <p className="mt-0.5 text-[11px] text-[#6B645C]">
-                    Day before and 2 hours before
-                  </p>
-                </div>
-                <dd
-                  data-testid="roi-reminders-sent"
-                  className="font-mono text-xl font-semibold tabular text-[#1F1C18]"
-                >
-                  {overview.stats.reminders_sent ?? 0}
-                </dd>
-              </SpringCard>
-            </dl>
+                <SpringCard delay={0.1} className="flex items-center justify-between gap-3 px-5 py-3.5 transition-colors hover:bg-white">
+                  <div>
+                    <dt className="flex items-center gap-1.5 text-[11px] font-semibold text-[#3D3832]">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#1B4332]" />
+                      <span>Verified Price Replies</span>
+                    </dt>
+                    <p className="mt-0.5 text-[11px] text-[#6B645C]">
+                      Checked against your saved knowledge
+                    </p>
+                  </div>
+                  <dd
+                    data-testid="roi-verified-replies"
+                    className="font-mono text-xl font-semibold tabular text-[#1F1C18]"
+                  >
+                    {overview.stats.verified_replies_count ?? 0}
+                  </dd>
+                </SpringCard>
+
+                <SpringCard delay={0.15} className="flex items-center justify-between gap-3 px-5 py-3.5 transition-colors hover:bg-white">
+                  <div>
+                    <dt className="flex items-center gap-1.5 text-[11px] font-semibold text-[#3D3832]">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#28559A]" />
+                      <span>Appointment Reminders Sent</span>
+                    </dt>
+                    <p className="mt-0.5 text-[11px] text-[#6B645C]">
+                      Day before and 2 hours before
+                    </p>
+                  </div>
+                  <dd
+                    data-testid="roi-reminders-sent"
+                    className="font-mono text-xl font-semibold tabular text-[#1F1C18]"
+                  >
+                    {overview.stats.reminders_sent ?? 0}
+                  </dd>
+                </SpringCard>
+              </dl>
+            )}
           </section>
 
           {showQrKit && overview.tenant.public_slug && (

@@ -57,14 +57,16 @@ class Settings(BaseSettings):
     # 2. Groq (Fallback 1 — OpenAI-compatible)
     groq_api_key: str = ""
     groq_base_url: str = "https://api.groq.com/openai/v1"
-    groq_fast_model: str = "llama-3.1-8b-instant"
-    groq_reasoning_model: str = "qwen/qwen3.8-27b"
+    groq_fast_model: str = "openai/gpt-oss-20b"
+    groq_reasoning_model: str = "openai/gpt-oss-120b"
+    groq_max_tokens: int = 768
 
     # 3. OpenRouter (Fallback 2 — Free tier OpenAI-compatible)
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
-    openrouter_fast_model: str = "google/gemma-3-27b-it:free"
-    openrouter_reasoning_model: str = "meta-llama/llama-3.3-70b-instruct"
+    openrouter_fast_model: str = "openrouter/free"
+    openrouter_reasoning_model: str = "openrouter/free"
+    openrouter_max_tokens: int = 1024
 
     # Website crawler + geocoding (OpenStreetMap Nominatim; keep the usage policy: 1 req/s, real UA)
     crawler_user_agent: str = "ZeroLeakageBot/1.0 (website sync for business owners)"

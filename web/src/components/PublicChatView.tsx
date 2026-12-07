@@ -10,6 +10,7 @@ import {
   type LeadState,
   type PublicBusinessProfile,
   type PublicChatMessageItem,
+  type PublicChatTokenSummary,
   type WebChatAppointmentSummary,
   type WebChatSlotItem,
 } from "@/lib/api";
@@ -53,20 +54,44 @@ export function PublicChatView({
   const [customerName, setCustomerName] = useState<string>("");
   const [phoneInput, setPhoneInput] = useState<string>("");
   const [contactPhone, setContactPhone] = useState<string | null>(null);
-  const [needsContact, setNeedsContact] = useState(false);
+  const [visitReason, setVisitReason] = useState<string>("");
+  const [selectedSlotIdx, setSelectedSlotIdx] = useState<number>(0);
   const [ownerNotified, setOwnerNotified] = useState(false);
   const [inputText, setInputText] = useState<string>("");
   const [messages, setMessages] = useState<PublicChatMessageItem[]>([]);
   const [leadState, setLeadState] = useState<LeadState>("NEW");
   const [proposedSlots, setProposedSlots] = useState<WebChatSlotItem[]>([]);
+  const [interestedService, setInterestedService] = useState<string | null>(null);
   const [appointment, setAppointment] = useState<WebChatAppointmentSummary | null>(null);
+  const [queueToken, setQueueToken] = useState<PublicChatTokenSummary | null>(null);
   const [openCitationMsgId, setOpenCitationMsgId] = useState<string | null>(null);
+
+  const [stagedImage, setStagedImage] = useState<File | null>(null);
+  const [stagedPreviewUrl, setStagedPreviewUrl] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const clearStagedImage = useCallback(() => {
+    setStagedImage(null);
+    setStagedPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (stagedPreviewUrl) URL.revokeObjectURL(stagedPreviewUrl);
+    };
+  }, [stagedPreviewUrl]);
 
   const bootstrap = useCallback(async () => {
     setLoading(true);
@@ -95,7 +120,9 @@ export function PublicChatView({
       setMessages(history.messages);
       setLeadState(history.lead_state);
       setProposedSlots(history.proposed_slots);
+      setInterestedService(history.interested_service);
       setAppointment(history.appointment);
+      setQueueToken(history.queue_token ?? null);
       if (history.customer_name) {
         setCustomerName(history.customer_name);
       }
@@ -119,7 +146,7 @@ export function PublicChatView({
     void bootstrap();
   }, [bootstrap]);
 
-  // Pick up owner replies while the widget is open (paused when the tab is hidden).
+  // Keep live token status & owner replies updated while chat is open.
   usePolling(
     async () => {
       if (!visitorToken || sending) return;
@@ -130,7 +157,9 @@ export function PublicChatView({
         );
         setLeadState(h.lead_state);
         setProposedSlots(h.proposed_slots);
+        setInterestedService(h.interested_service);
         setAppointment(h.appointment);
+        setQueueToken(h.queue_token ?? null);
         setOwnerNotified(h.owner_notified);
         setContactPhone(h.contact_phone);
       } catch {
@@ -143,11 +172,35 @@ export function PublicChatView({
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, sending]);
+  }, [messages, sending, proposedSlots.length, queueToken?.status, queueToken?.token_number]);
+
+  useEffect(() => {
+    setSelectedSlotIdx(0);
+  }, [proposedSlots.length]);
+
+  const handleImagePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      setError("Please choose a JPG, PNG, or WebP image.");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setError("Image is too large (max 5 MB).");
+      return;
+    }
+    setError(null);
+    setStagedPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return URL.createObjectURL(file);
+    });
+    setStagedImage(file);
+  };
 
   const handleSend = async (overrideMessage?: string) => {
     const text = (overrideMessage ?? inputText).trim();
-    if (!text || !visitorToken || sending) return;
+    const imageToSend = overrideMessage ? null : stagedImage;
+    if ((!text && !imageToSend) || !visitorToken || sending) return;
 
     setSending(true);
     setError(null);
@@ -156,41 +209,91 @@ export function PublicChatView({
     }
 
     const optimisticId = `temp-${Date.now()}`;
+    const optimisticLabel = imageToSend
+      ? text
+        ? `${text}\n[Attached image: ${imageToSend.name}]`
+        : `[Attached image: ${imageToSend.name}]`
+      : text;
+
     setMessages((prev) => [
       ...prev,
       {
         id: optimisticId,
         direction: "inbound",
         sender: "customer",
-        content: text,
+        content: optimisticLabel,
         cited_sources: [],
         created_at: new Date().toISOString(),
       },
     ]);
 
     try {
-      const res = await api.sendPublicChatMessage(slug, visitorToken, {
-        message: text,
-        customer_name: customerName.trim() || undefined,
-        customer_phone: phoneInput.trim() || undefined,
-      });
+      const res = imageToSend
+        ? await api.sendPublicChatImage(slug, visitorToken, {
+            file: imageToSend,
+            message: text || undefined,
+            customer_name: customerName.trim() || undefined,
+            customer_phone: phoneInput.trim() || undefined,
+          })
+        : await api.sendPublicChatMessage(slug, visitorToken, {
+            message: text,
+            customer_name: customerName.trim() || undefined,
+            customer_phone: phoneInput.trim() || undefined,
+          });
+
+      if (imageToSend) clearStagedImage();
       setMessages(res.messages);
       setLeadState(res.lead_state);
       setProposedSlots(res.proposed_slots);
+      setInterestedService(res.interested_service);
       setAppointment(res.appointment);
+      setQueueToken(res.queue_token ?? null);
       setContactPhone(res.contact_phone);
-      setNeedsContact(res.needs_contact);
       setOwnerNotified(res.owner_notified);
       if (res.customer_name) {
         setCustomerName(res.customer_name);
       }
     } catch (err) {
       setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
-      if (!overrideMessage) setInputText(text);
+      if (!overrideMessage && text) setInputText(text);
       setError(
         err instanceof ApiError
           ? err.message
           : "Could not send message. Please try again."
+      );
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleBookToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const chosenSlot = proposedSlots[selectedSlotIdx];
+    if (!chosenSlot || !visitorToken || sending || !contactReady) return;
+
+    setSending(true);
+    setError(null);
+    try {
+      const res = await api.bookPublicToken(slug, visitorToken, {
+        slot_start_iso: chosenSlot.start_iso,
+        slot_end_iso: chosenSlot.end_iso,
+        customer_name: customerName.trim(),
+        customer_phone: phoneInput.trim(),
+        reason: visitReason.trim() || undefined,
+        service_name: interestedService || undefined,
+      });
+      setMessages(res.messages);
+      setLeadState(res.lead_state);
+      setProposedSlots(res.proposed_slots);
+      setAppointment(res.appointment);
+      setQueueToken(res.queue_token ?? null);
+      setContactPhone(res.contact_phone);
+      setVisitReason("");
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : "Could not submit your booking request. Please try again."
       );
     } finally {
       setSending(false);
@@ -202,7 +305,6 @@ export function PublicChatView({
   const phoneValid = isValidMobile(phoneInput);
   const contactReady = nameValid && phoneValid;
   const showSlots = proposedSlots.length > 0 && leadState === "SLOT_PROPOSED";
-  const showContactForm = showSlots && (needsContact || !contactPhone || !nameValid);
 
   const handleCloseEmbed = () => {
     if (typeof window !== "undefined" && window.parent !== window) {
@@ -214,9 +316,7 @@ export function PublicChatView({
     return (
       <div
         role="status"
-        className={`flex items-center justify-center bg-[#F6F3EE] text-sm text-[#6B645C] ${
-          embedded ? "h-dvh" : "min-h-dvh"
-        }`}
+        className="flex h-dvh items-center justify-center bg-[#FAF9F6] text-sm text-[#6B645C]"
       >
         Loading assistant…
       </div>
@@ -225,13 +325,9 @@ export function PublicChatView({
 
   if (!business) {
     return (
-      <div
-        className={`flex items-center justify-center bg-[#F6F3EE] p-6 ${
-          embedded ? "h-dvh" : "min-h-dvh"
-        }`}
-      >
-        <div className="w-full max-w-md rounded-2xl border border-[#E6DFD5] bg-white p-6 text-center shadow-2xs">
-          <h1 className="text-base font-semibold text-[#1F1C18]">Booking page unavailable</h1>
+      <div className="flex h-dvh items-center justify-center bg-[#FAF9F6] p-6">
+        <div className="w-full max-w-md rounded-2xl border border-[#EAE5DC] bg-white p-6 text-center shadow-2xs">
+          <h1 className="text-base font-semibold text-[#1F1C18]">Assistant unavailable</h1>
           <p className="mt-1.5 text-xs text-[#6B645C]">
             {error ?? "We couldn’t find a business matching this link."}
           </p>
@@ -247,23 +343,13 @@ export function PublicChatView({
     );
   }
 
+  const websiteHref = safeUrl(business.website_url);
+
   return (
-    <div
-      className={
-        embedded
-          ? "flex h-dvh flex-col bg-white"
-          : "flex h-dvh flex-col items-center justify-center overflow-hidden bg-[#F6F3EE] px-3 py-4 sm:px-6 sm:py-8"
-      }
-    >
-      <div
-        className={
-          embedded
-            ? "flex h-full w-full flex-col bg-white"
-            : "card-elevated flex h-full max-h-[760px] w-full max-w-xl flex-col overflow-hidden rounded-3xl bg-white"
-        }
-      >
-        {/* Header */}
-        <header className="flex items-center justify-between gap-2 border-b border-[#EFEAE2] bg-white px-4 py-3 sm:px-5 sm:py-4">
+    <div className="flex h-dvh w-full flex-col bg-[#FAF9F6]">
+      {/* Slim Full-Width Top Header */}
+      <header className="shrink-0 border-b border-[#EAE5DC] bg-white">
+        <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#1B4332] font-display text-xs font-semibold text-white">
               {initials(business.business_name)}
@@ -276,21 +362,23 @@ export function PublicChatView({
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#2D6A4F]" />
                 <span className="truncate capitalize">
                   {business.business_category} ·{" "}
-                  {business.booking_enabled === false ? "Instant answers & prices" : "Instant prices & booking"}
+                  {business.booking_enabled === false
+                    ? "Instant answers & prices"
+                    : "AI Assistant & Booking"}
                 </span>
               </p>
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
-            {safeUrl(business.website_url) && (
+          <div className="flex shrink-0 items-center gap-2">
+            {websiteHref && (
               <a
-                href={safeUrl(business.website_url)!}
+                href={websiteHref}
                 target="_blank"
                 rel="noopener noreferrer nofollow"
-                className="inline-flex min-h-9 items-center px-2 text-xs text-[#1B4332] underline underline-offset-2"
+                className="inline-flex min-h-9 items-center rounded-full border border-[#E2D9CE] px-3 text-xs font-medium text-[#1B4332] transition-colors hover:bg-[#FAF8F5]"
               >
-                Website
+                Website ↗
               </a>
             )}
             {embedded && (
@@ -306,11 +394,67 @@ export function PublicChatView({
               </button>
             )}
           </div>
-        </header>
+        </div>
+      </header>
 
-        {/* Confirmed Appointment Banner */}
-        {appointment && (
-          <div className="border-b border-[#A7F3D0] bg-[#ECFDF5] px-4 py-2.5 text-xs text-[#065F46]">
+      {/* Live Token / Appointment / Escalation Status Strip */}
+      {queueToken && (
+        <div
+          data-testid="live-token-banner"
+          className={`shrink-0 border-b px-4 py-2.5 text-xs ${
+            queueToken.status === "called"
+              ? "border-[#6EE7B7] bg-[#1B4332] text-white"
+              : queueToken.status === "waiting"
+                ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]"
+                : queueToken.status === "cancelled"
+                  ? "border-[#F5C2B4] bg-[#FDF2EE] text-[#9A3412]"
+                  : "border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]"
+          }`}
+        >
+          <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2">
+            {queueToken.status === "pending_approval" ? (
+              <div>
+                <p className="font-semibold">
+                  Request Sent — Waiting for {business.business_name} to accept
+                </p>
+                {queueToken.notes && (
+                  <p className="mt-0.5 opacity-90">{queueToken.notes}</p>
+                )}
+              </div>
+            ) : queueToken.status === "waiting" ? (
+              <div>
+                <p className="font-semibold">
+                  Accepted · Token #{queueToken.token_number}
+                </p>
+                <p className="mt-0.5">
+                  {queueToken.people_ahead === 0
+                    ? "You are next in line!"
+                    : `${queueToken.people_ahead ?? 0} ahead · ~${queueToken.est_wait_minutes ?? 10} min wait`}
+                  {queueToken.notes ? ` · ${queueToken.notes}` : ""}
+                </p>
+              </div>
+            ) : queueToken.status === "called" ? (
+              <div>
+                <p className="font-semibold">
+                  It&apos;s your turn! Token #{queueToken.token_number} — Please proceed to reception
+                </p>
+              </div>
+            ) : (
+              <div>
+                <p className="font-semibold">
+                  {queueToken.status === "cancelled"
+                    ? "This request couldn't be accepted — message below to pick another time."
+                    : `Token #${queueToken.token_number ?? "—"} · ${queueToken.status}`}
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {!queueToken && appointment && (
+        <div className="shrink-0 border-b border-[#A7F3D0] bg-[#ECFDF5] px-4 py-2.5 text-xs text-[#065F46]">
+          <div className="mx-auto max-w-3xl">
             <p className="font-semibold">
               Appointment Confirmed — {appointment.service_name}
             </p>
@@ -320,7 +464,7 @@ export function PublicChatView({
                   start_iso: appointment.start_time,
                   end_iso: appointment.end_time,
                 },
-                business.timezone,
+                business.timezone
               )}
               {appointment.quoted_price != null
                 ? ` · ${appointment.currency} ${appointment.quoted_price}`
@@ -332,26 +476,29 @@ export function PublicChatView({
               </p>
             )}
           </div>
-        )}
+        </div>
+      )}
 
-        {/* Escalation Banner */}
-        {leadState === "ESCALATED" && (
-          <div
-            data-testid="escalation-banner"
-            className="border-b border-[#FDE68A] bg-[#FFFBEB] px-4 py-2.5 text-xs text-[#92400E]"
-          >
+      {leadState === "ESCALATED" && (
+        <div
+          data-testid="escalation-banner"
+          className="shrink-0 border-b border-[#FDE68A] bg-[#FFFBEB] px-4 py-2.5 text-xs text-[#92400E]"
+        >
+          <div className="mx-auto max-w-3xl">
             {ownerNotified
               ? `A team member at ${business.business_name} has been notified and will contact you shortly`
               : `A team member at ${business.business_name} will contact you shortly`}
             {contactPhone ? ` on ${contactPhone}.` : "."}
           </div>
-        )}
+        </div>
+      )}
 
-        {/* Messages */}
-        <div className="flex-1 space-y-3 overflow-y-auto bg-[#EFE9DF] px-5 py-5">
+      {/* Full-Screen Centered Message Stream */}
+      <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-6">
+        <div className="mx-auto max-w-3xl space-y-4">
           {/* Welcome bubble */}
           <div className="flex justify-start">
-            <div className="max-w-[85%] rounded-2xl rounded-bl-sm border border-[#E6DFD5] bg-white px-4 py-3 text-[13px] leading-relaxed text-[#1F1C18] shadow-2xs">
+            <div className="max-w-[85%] rounded-2xl rounded-bl-sm border border-[#EAE5DC] bg-white px-4 py-3 text-[14px] leading-relaxed text-[#1F1C18] shadow-2xs">
               {business.welcome_message}
             </div>
           </div>
@@ -367,24 +514,26 @@ export function PublicChatView({
                 className={`flex flex-col ${isCustomer ? "items-end" : "items-start"}`}
               >
                 {msg.sender === "owner" && (
-                  <span className="mb-0.5 px-1 text-[10px] font-semibold text-[var(--brand-clay)]">
+                  <span className="mb-1 px-1 text-[11px] font-semibold text-[#C25934]">
                     Team member · {business.business_name}
                   </span>
                 )}
                 <div
-                  className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap ${
+                  className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap ${
                     isCustomer
-                      ? "rounded-br-sm bg-[var(--brand-forest)] text-white shadow-2xs"
+                      ? "rounded-br-sm bg-[#1B4332] text-white shadow-2xs"
                       : msg.sender === "owner"
-                        ? "rounded-bl-sm border border-[#F3C6B4] bg-[#FDF6F2] text-[var(--ink-primary)] shadow-2xs"
-                        : "rounded-bl-sm border border-[var(--border-warm)] bg-white text-[var(--ink-primary)] shadow-2xs"
+                        ? "rounded-bl-sm border border-[#F3C6B4] bg-[#FDF6F2] text-[#1F1C18] shadow-2xs"
+                        : "rounded-bl-sm border border-[#EAE5DC] bg-white text-[#1F1C18] shadow-2xs"
                   }`}
                 >
                   <Linkify text={msg.content} />
                   <AttachmentCards attachments={msg.attachments} />
                 </div>
-                <span className="mt-0.5 px-1 text-[10px] text-[#6B645C]">
-                  {msg.id.startsWith("temp-") ? "Sending…" : formatClock(msg.created_at, business.timezone)}
+                <span className="mt-1 px-1 text-[10px] text-[#6B645C]">
+                  {msg.id.startsWith("temp-")
+                    ? "Sending…"
+                    : formatClock(msg.created_at, business.timezone)}
                   {!isCustomer && msg.sender === "ai" ? " · Assistant" : ""}
                 </span>
 
@@ -399,20 +548,6 @@ export function PublicChatView({
                       }
                       className="inline-flex items-center gap-1.5 rounded-full border border-[#A7F3D0] bg-[#ECFDF5] px-2.5 py-0.5 text-[11px] font-medium text-[#047857] transition-colors hover:bg-[#D1FAE5]"
                     >
-                      <svg
-                        className="h-3 w-3 shrink-0"
-                        viewBox="0 0 16 16"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.8"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M8 1.5l5 2v4c0 3.2-2.1 5.6-5 6.8-2.9-1.2-5-3.6-5-6.8v-4l5-2z"
-                          strokeLinejoin="round"
-                        />
-                        <path d="M5.7 8.1l1.5 1.5 3.1-3.2" strokeLinecap="round" strokeLinejoin="round" />
-                      </svg>
                       <span>Verified from price list ({msg.cited_sources.length})</span>
                       <span className="text-[10px] opacity-75">{citationsOpen ? "▲" : "▼"}</span>
                     </button>
@@ -423,7 +558,7 @@ export function PublicChatView({
                           if (el) el.scrollIntoView({ behavior: "smooth", block: "nearest" });
                         }}
                         data-testid="verified-price-proof-drawer"
-                        className="mt-1.5 space-y-2 rounded-lg border border-[#D1FAE5] bg-white p-2.5 text-[11px] text-[#3D3832] shadow-2xs"
+                        className="mt-1.5 space-y-2 rounded-xl border border-[#D1FAE5] bg-white p-3 text-xs text-[#3D3832] shadow-2xs"
                       >
                         <p className="text-[10px] font-semibold uppercase tracking-wide text-[#059669]">
                           Price list source
@@ -431,7 +566,7 @@ export function PublicChatView({
                         {msg.cited_sources.map((src) => (
                           <div
                             key={src.chunk_id}
-                            className="rounded-xl border border-[#EFEAE2] bg-[#FAF8F5] p-2"
+                            className="rounded-xl border border-[#EFEAE2] bg-[#FAF8F5] p-2.5"
                           >
                             <div className="flex items-center justify-between gap-2">
                               <p className="font-semibold text-[#1F1C18]">{src.source_label}</p>
@@ -452,147 +587,220 @@ export function PublicChatView({
             );
           })}
 
-          {sending && (
-            <TypingIndicator label="Checking…" />
+          {/* Inline Calendar Slot + Token Request Card */}
+          {showSlots && (
+            <form
+              onSubmit={handleBookToken}
+              data-testid="inline-booking-card"
+              className="rounded-2xl border border-[#D4E2D9] bg-white p-4 shadow-sm sm:p-5"
+            >
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#1B4332]">
+                Choose a Time &amp; Request Token
+              </p>
+              <p className="mt-0.5 text-xs text-[#6B645C]">
+                Pick an open slot from the calendar, add your details, and reception will issue your token.
+              </p>
+
+              <div className="mt-3 flex flex-wrap gap-2">
+                {proposedSlots.map((slot, idx) => {
+                  const selected = idx === selectedSlotIdx;
+                  return (
+                    <button
+                      key={`${slot.start_iso}-${idx}`}
+                      type="button"
+                      onClick={() => setSelectedSlotIdx(idx)}
+                      className={`min-h-9 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors ${
+                        selected
+                          ? "border-[#1B4332] bg-[#1B4332] text-white"
+                          : "border-[#E2D9CE] bg-[#FCFBF9] text-[#1F1C18] hover:border-[#1B4332]"
+                      }`}
+                    >
+                      {formatSlotLabel(slot, business.timezone)}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div data-testid="contact-form" className="mt-3.5 grid gap-2.5 sm:grid-cols-2">
+                <input
+                  type="text"
+                  required
+                  aria-label="Your name"
+                  data-testid="contact-name"
+                  value={customerName}
+                  onChange={(e) => setCustomerName(e.target.value)}
+                  placeholder="Your full name"
+                  autoComplete="name"
+                  maxLength={120}
+                  className="rounded-xl border border-[#E2D9CE] bg-[#FCFBF9] px-3 py-2 text-xs text-[#1F1C18] focus:border-[#1B4332] focus:outline-none"
+                />
+                <input
+                  type="tel"
+                  required
+                  aria-label="Mobile number"
+                  data-testid="contact-phone"
+                  value={phoneInput}
+                  onChange={(e) => setPhoneInput(e.target.value)}
+                  placeholder="10-digit mobile number"
+                  autoComplete="tel"
+                  inputMode="tel"
+                  maxLength={32}
+                  aria-invalid={phoneTyped && !phoneValid}
+                  className={`rounded-xl border bg-[#FCFBF9] px-3 py-2 text-xs text-[#1F1C18] focus:outline-none ${
+                    phoneTyped && !phoneValid
+                      ? "border-[#FCA5A5] focus:border-[#B91C1C]"
+                      : "border-[#E2D9CE] focus:border-[#1B4332]"
+                  }`}
+                />
+              </div>
+              {phoneTyped && !phoneValid && (
+                <p className="mt-1 text-[11px] text-[#B91C1C]">Enter a valid mobile number.</p>
+              )}
+
+              <input
+                type="text"
+                aria-label="Reason for visit"
+                value={visitReason}
+                onChange={(e) => setVisitReason(e.target.value)}
+                placeholder="Reason for visit (e.g., toothache, checkup, haircut)"
+                maxLength={500}
+                className="mt-2.5 w-full rounded-xl border border-[#E2D9CE] bg-[#FCFBF9] px-3 py-2 text-xs text-[#1F1C18] focus:border-[#1B4332] focus:outline-none"
+              />
+
+              <button
+                type="submit"
+                disabled={sending || !contactReady || !proposedSlots[selectedSlotIdx]}
+                className="mt-3 w-full rounded-xl bg-[#1B4332] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#143326] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {sending ? "Sending request…" : "Request Appointment & Token"}
+              </button>
+            </form>
           )}
+
+          {sending && <TypingIndicator label="Thinking…" />}
 
           <div ref={bottomRef} />
         </div>
+      </div>
 
-        {/* Clickable Proposed Slots */}
-        {showSlots && (
-          <div
-            className={`border-t border-[#E6DFD5] bg-white px-4 py-2.5 ${
-              embedded ? "max-h-[40%] overflow-y-auto" : ""
-            }`}
-          >
-            {showContactForm && (
-              <div data-testid="contact-form" className="mb-2.5 space-y-1.5">
-                <p className="text-[11px] font-medium text-[#6B645C]">
-                  Your name and mobile number, so {business.business_name} can reach you:
-                </p>
-                <div className="flex gap-1.5">
-                  <input
-                    type="text"
-                    aria-label="Your name"
-                    data-testid="contact-name"
-                    value={customerName}
-                    onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder="Your name"
-                    autoComplete="name"
-                    maxLength={120}
-                    className="min-w-0 flex-1 rounded-xl border border-[#E2D9CE] bg-[#FCFBF9] px-2.5 py-2 text-xs text-[#1F1C18] focus:border-[#1B4332] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1B4332]/30"
-                  />
-                  <input
-                    type="tel"
-                    aria-label="Mobile number"
-                    data-testid="contact-phone"
-                    value={phoneInput}
-                    onChange={(e) => setPhoneInput(e.target.value)}
-                    placeholder="Mobile number"
-                    autoComplete="tel"
-                    inputMode="tel"
-                    maxLength={32}
-                    aria-invalid={phoneTyped && !phoneValid}
-                    className={`min-w-0 flex-1 rounded-xl border bg-[#FCFBF9] px-2.5 py-2 text-xs text-[#1F1C18] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1B4332]/30 ${
-                      phoneTyped && !phoneValid
-                        ? "border-[#FCA5A5] focus:border-[#B91C1C]"
-                        : "border-[#E2D9CE] focus:border-[#1B4332]"
-                    }`}
-                  />
-                </div>
-                {phoneTyped && !phoneValid && (
-                  <p className="text-[11px] text-[#B91C1C]">Enter a valid mobile number.</p>
-                )}
-                {!nameValid && phoneTyped && (
-                  <p className="text-[11px] text-[#B91C1C]">Enter your name to confirm a slot.</p>
-                )}
-              </div>
-            )}
-            <p className="mb-1.5 text-[11px] font-medium text-[#6B645C]">
-              {contactReady ? "Tap a slot to confirm:" : "Add your name and mobile number to pick a slot."}
-            </p>
-            <div className="flex flex-wrap gap-1.5">
-              {proposedSlots.map((slot, idx) => (
+      {/* Bottom Composer Dock */}
+      <div className="shrink-0 border-t border-[#EAE5DC] bg-white px-4 py-3 sm:px-6">
+        <div className="mx-auto max-w-3xl">
+          {/* Starter Prompts */}
+          {messages.length === 0 && (
+            <div className="mb-2.5 flex flex-wrap gap-1.5">
+              {starterPrompts(business).map((prompt) => (
                 <button
-                  key={`${slot.start_iso}-${idx}`}
+                  key={prompt}
                   type="button"
-                  disabled={sending || !contactReady}
-                  onClick={() =>
-                    void handleSend(
-                      `Please book option ${idx + 1}: ${formatSlotLabel(slot, business.timezone)}`,
-                    )
-                  }
-                  className="min-h-9 rounded-xl border border-[#E2D9CE] bg-[#FCFBF9] px-3 py-1.5 text-xs font-medium text-[#1F1C18] transition-colors hover:border-[#1B4332] hover:bg-[#1B4332] hover:text-white disabled:opacity-50"
+                  disabled={sending}
+                  onClick={() => void handleSend(prompt)}
+                  className="rounded-full border border-[#E2D9CE] bg-[#FAF9F6] px-3 py-1.5 text-xs text-[#3D3832] transition-colors hover:border-[#1B4332] hover:bg-[#E8F3EC] hover:text-[#1B4332]"
                 >
-                  {formatSlotLabel(slot, business.timezone)}
+                  {prompt}
                 </button>
               ))}
             </div>
-          </div>
-        )}
+          )}
 
-        {/* Starter Prompts (shown before first message) */}
-        {messages.length === 0 && (
-          <div className="flex flex-wrap gap-1.5 border-t border-[#EFEAE2] bg-white px-4 py-2.5">
-            {starterPrompts(business).map((prompt) => (
+          {error && (
+            <div
+              role="alert"
+              className="mb-2.5 rounded-xl border border-[#F5C2B4] bg-[#FDF2EE] px-3.5 py-2 text-xs text-[#9A3412]"
+            >
+              {error}
+            </div>
+          )}
+
+          {/* Staged Image Preview */}
+          {stagedPreviewUrl && stagedImage && (
+            <div className="mb-2 flex items-center gap-2.5 rounded-xl border border-[#E2D9CE] bg-[#FAF9F6] px-3 py-2">
+              <img
+                src={stagedPreviewUrl}
+                alt="Selected upload preview"
+                className="h-10 w-10 rounded-lg object-cover"
+              />
+              <span className="min-w-0 flex-1 truncate text-xs text-[#3D3832]">
+                {stagedImage.name}
+              </span>
               <button
-                key={prompt}
                 type="button"
-                disabled={sending}
-                onClick={() => void handleSend(prompt)}
-                className="rounded-full border border-[#E2D9CE] bg-[#FCFBF9] px-3 py-1 text-xs text-[#3D3832] transition-colors hover:border-[#1B4332] hover:bg-[#E8F3EC] hover:text-[#1B4332]"
+                onClick={clearStagedImage}
+                aria-label="Remove image"
+                className="rounded-full px-2 py-1 text-xs font-medium text-[#6B645C] hover:bg-[#EAE5DC] hover:text-[#1F1C18]"
               >
-                {prompt}
+                ✕
               </button>
-            ))}
-          </div>
-        )}
+            </div>
+          )}
 
-        {/* Error Strip */}
-        {error && (
-          <div role="alert" className="border-t border-[#F5C2B4] bg-[#FDF2EE] px-4 py-2 text-xs text-[#9A3412]">
-            {error}
-          </div>
-        )}
-
-        {/* Composer */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleSend();
-          }}
-          className="border-t border-[#EFEAE2] bg-white p-3.5"
-        >
-          <div className="flex items-center gap-2">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSend();
+            }}
+            className="flex items-center gap-2"
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              onChange={handleImagePick}
+              className="hidden"
+              aria-label="Upload image"
+            />
+            <button
+              type="button"
+              disabled={sending}
+              onClick={() => fileInputRef.current?.click()}
+              title="Attach image (prescription, photo, menu)"
+              aria-label="Attach image"
+              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#E2D9CE] bg-[#FAF9F6] text-[#575049] transition-colors hover:border-[#1B4332] hover:text-[#1B4332] disabled:opacity-50"
+            >
+              <svg
+                className="h-4 w-4"
+                viewBox="0 0 20 20"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+              >
+                <rect x="3" y="4" width="14" height="12" rx="2" />
+                <circle cx="7.5" cy="8.5" r="1.2" fill="currentColor" stroke="none" />
+                <path d="M4.5 14l3.5-3.5 2.5 2.5 2-2 3 3" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
             <input
               type="text"
               aria-label="Message"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
-              placeholder={business.booking_enabled === false ? "Ask a price, product, or timing…" : "Ask a price, timing, or book a slot…"}
+              placeholder={
+                stagedImage
+                  ? "Add a note about this image (optional)…"
+                  : business.booking_enabled === false
+                    ? "Ask a price, product, or timing…"
+                    : "Ask a price, upload a photo, or book a slot…"
+              }
               disabled={sending}
-              className="flex-1 rounded-full border border-[#E2D9CE] bg-[#FCFBF9] px-4 py-2.5 text-[13px] text-[#1F1C18] placeholder-[#6B645C] focus:border-[#1B4332] focus:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1B4332]/30"
+              className="flex-1 rounded-full border border-[#E2D9CE] bg-[#FAF9F6] px-4 py-2.5 text-[14px] text-[#1F1C18] placeholder-[#6B645C] focus:border-[#1B4332] focus:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1B4332]/30"
             />
             <button
               type="submit"
-              disabled={sending || !inputText.trim()}
+              disabled={sending || (!inputText.trim() && !stagedImage)}
               className="rounded-full bg-[#1B4332] px-5 py-2.5 text-[13px] font-semibold text-white transition-colors hover:bg-[#143326] disabled:cursor-not-allowed disabled:opacity-50"
             >
               Send
             </button>
-          </div>
+          </form>
           <p className="mt-1.5 text-center text-[10px] text-[#6B645C]">
             Powered by ZeroLeak · Verified Price &amp; Booking Assistant
+            {/clinic|dental|dentist|doctor|medical|health|hospital|physio|derma|ayurveda|homeopath|therap/i.test(
+              business.business_category || ""
+            )
+              ? " · Not medical advice"
+              : ""}
           </p>
-          {/clinic|dental|dentist|doctor|medical|health|hospital|physio|derma|ayurveda|homeopath|therap/i.test(
-            business.business_category || "",
-          ) && (
-            <p className="mt-0.5 text-center text-[10px] text-[#7A7268]">
-              AI assistant for prices &amp; appointments only — not medical advice.
-            </p>
-          )}
-        </form>
+        </div>
       </div>
     </div>
   );

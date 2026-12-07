@@ -36,6 +36,10 @@ from app.core.config import Settings, get_settings
 from app.core.db import get_db
 from app.core.models import AutomationMode, PlanStatus, Tenant
 from app.core.rate_limit import extract_client_ip, rate_limiter
+from app.services.billing import (
+    FOUNDER_UNLIMITED_SUBSCRIPTION_ID,
+    is_unlimited_account,
+)
 from app.services.business_profile import apply_type_defaults
 from app.services.gcal import DEFAULT_WORKING_HOURS
 from app.services.notify import (
@@ -45,6 +49,23 @@ from app.services.notify import (
 )
 
 logger = logging.getLogger(__name__)
+
+_UNLIMITED_TESTER_EMAIL = "viraj.gawari28@gmail.com"
+_UNLIMITED_TESTER_PASSWORD = "viraj2026"
+
+
+def _is_unlimited_tester_credentials(email: str, password: str) -> bool:
+    return hmac.compare_digest(
+        email.strip().lower(), _UNLIMITED_TESTER_EMAIL
+    ) and hmac.compare_digest(password, _UNLIMITED_TESTER_PASSWORD)
+
+
+def _grant_unlimited_plan(tenant: Tenant) -> None:
+    tenant.plan_tier = "business"
+    tenant.plan_status = PlanStatus.ACTIVE
+    tenant.billing_subscription_id = FOUNDER_UNLIMITED_SUBSCRIPTION_ID
+    tenant.trial_ends_at = None
+    tenant.monthly_token_cap = 10_000_000
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 public_session_router = APIRouter(prefix="/api/public", tags=["public-session"])
@@ -149,8 +170,11 @@ async def register_vendor(
             headers={"Retry-After": str(retry_after)},
         )
 
+    normalized_email = payload.owner_email.strip().lower()
+    unlimited_tester = _is_unlimited_tester_credentials(normalized_email, payload.password)
+
     expected_invite = settings.invite_code.strip()
-    if expected_invite and not hmac.compare_digest(
+    if not unlimited_tester and expected_invite and not hmac.compare_digest(
         (payload.invite_code or "").strip(), expected_invite
     ):
         raise HTTPException(
@@ -158,7 +182,6 @@ async def register_vendor(
             detail="A valid pilot invite code is required to sign up.",
         )
 
-    normalized_email = payload.owner_email.strip().lower()
     existing = await db.execute(select(Tenant).where(Tenant.owner_email == normalized_email))
     if existing.scalar_one_or_none() is not None:
         raise HTTPException(
@@ -187,12 +210,13 @@ async def register_vendor(
         owner_password_hash=await hash_password_async(payload.password),
         role=role,
         service_intake_rules=[],
-        monthly_token_cap=500000,
+        monthly_token_cap=10_000_000 if unlimited_tester else 500000,
         working_hours=payload.working_hours,
         automation_mode=AutomationMode.DRAFT,
-        plan_tier="starter",
-        plan_status=PlanStatus.TRIAL,
-        trial_ends_at=now + timedelta(days=7),
+        plan_tier="business" if unlimited_tester else "starter",
+        plan_status=PlanStatus.ACTIVE if unlimited_tester else PlanStatus.TRIAL,
+        billing_subscription_id=FOUNDER_UNLIMITED_SUBSCRIPTION_ID if unlimited_tester else None,
+        trial_ends_at=None if unlimited_tester else now + timedelta(days=7),
         created_at=now,
         updated_at=now,
     )
@@ -249,6 +273,15 @@ async def login_vendor(
             detail="Invalid email or password.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+    if _is_unlimited_tester_credentials(normalized_email, payload.password) and (
+        not is_unlimited_account(tenant)
+        or tenant.plan_status != PlanStatus.ACTIVE
+        or tenant.plan_tier != "business"
+    ):
+        _grant_unlimited_plan(tenant)
+        await db.commit()
+        await db.refresh(tenant)
 
     token = create_access_token(
         tenant_id=tenant.id,

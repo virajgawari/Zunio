@@ -23,10 +23,9 @@ function BrandMark() {
 }
 
 const AUTH_NAV_ITEMS = [
-  { href: "/", label: "Home", mobileLabel: "Home" },
-  { href: "/dashboard", label: "Customer Inbox", mobileLabel: "Inbox" },
-  { href: "/chat", label: "Test Chat", mobileLabel: "Test Chat" },
-  { href: "/onboarding", label: "Setup & Knowledge", mobileLabel: "Setup" },
+  { href: "/dashboard", label: "Inbox & Bookings", mobileLabel: "Inbox" },
+  { href: "/desk", label: "Reception Desk", mobileLabel: "Desk" },
+  { href: "/onboarding", label: "Business Setup", mobileLabel: "Setup" },
 ];
 
 const PUBLIC_NAV_ITEMS = [
@@ -41,6 +40,8 @@ export function TopNav() {
   if (
     pathname.startsWith("/b/") ||
     pathname.startsWith("/embed/") ||
+    pathname === "/desk" ||
+    pathname.startsWith("/desk/") ||
     pathname === "/admin" ||
     pathname.startsWith("/admin/") ||
     pathname === "/login" ||

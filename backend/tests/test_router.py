@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -265,3 +265,148 @@ def test_booking_disabled_routes_booking_request_to_rag() -> None:
     off = enforce_router_hard_rules(raw, booking_enabled=False)
     assert off.target_agent == "2_rag"
     assert off.intent == "faq_pricing"
+
+
+@pytest.mark.asyncio
+async def test_groq_fallback_passes_max_tokens_and_recovers_from_retired_model() -> None:
+    settings = Settings(
+        llm_fallback_order="groq",
+        groq_api_key="fake-groq-key",
+        groq_fast_model="llama-3.1-8b-instant",
+        groq_max_tokens=768,
+    )
+    client = MultiProviderLLMClient(settings=settings)
+    calls: list[tuple[str, int]] = []
+    expected = RouterOutput(
+        detected_language="en",
+        intent="faq_pricing",
+        sentiment="neutral",
+        target_agent="2_rag",
+    )
+
+    async def fake_compat(**kwargs: object) -> LLMResult[RouterOutput]:
+        model = str(kwargs["model"])
+        max_tokens = int(kwargs["max_tokens"])  # type: ignore[arg-type]
+        calls.append((model, max_tokens))
+        if model == "llama-3.1-8b-instant":
+            raise LLMProviderError("groq", "HTTP 404: model_not_found")
+        return LLMResult(data=expected, provider="groq", model=model, token_usage={})
+
+    client._call_openai_compat = fake_compat  # type: ignore[method-assign]
+
+    res = await client._invoke_provider(
+        provider="groq",
+        tier="fast",
+        system_prompt="sys",
+        user_prompt="usr",
+        response_schema=RouterOutput,
+        temperature=0.0,
+    )
+    assert res.model == "openai/gpt-oss-20b"
+    assert calls == [("llama-3.1-8b-instant", 768), ("openai/gpt-oss-20b", 768)]
+
+
+@pytest.mark.asyncio
+async def test_openrouter_fallback_recovers_from_retired_free_slug() -> None:
+    settings = Settings(
+        llm_fallback_order="openrouter",
+        openrouter_api_key="fake-or-key",
+        openrouter_fast_model="google/gemma-3-27b-it:free",
+        openrouter_max_tokens=1024,
+    )
+    client = MultiProviderLLMClient(settings=settings)
+    calls: list[tuple[str, int]] = []
+    expected = RouterOutput(
+        detected_language="en",
+        intent="faq_pricing",
+        sentiment="neutral",
+        target_agent="2_rag",
+    )
+
+    async def fake_compat(**kwargs: object) -> LLMResult[RouterOutput]:
+        model = str(kwargs["model"])
+        max_tokens = int(kwargs["max_tokens"])  # type: ignore[arg-type]
+        calls.append((model, max_tokens))
+        if model == "google/gemma-3-27b-it:free":
+            raise LLMProviderError("openrouter", "HTTP 404: unavailable for free")
+        return LLMResult(data=expected, provider="openrouter", model=model, token_usage={})
+
+    client._call_openai_compat = fake_compat  # type: ignore[method-assign]
+
+    res = await client._invoke_provider(
+        provider="openrouter",
+        tier="fast",
+        system_prompt="sys",
+        user_prompt="usr",
+        response_schema=RouterOutput,
+        temperature=0.0,
+    )
+    assert res.model == "openrouter/free"
+    assert calls == [("google/gemma-3-27b-it:free", 1024), ("openrouter/free", 1024)]
+
+
+@pytest.mark.asyncio
+async def test_groq_auth_error_does_not_retry_other_models() -> None:
+    settings = Settings(
+        llm_fallback_order="groq",
+        groq_api_key="bad-key",
+        groq_fast_model="llama-3.1-8b-instant",
+    )
+    client = MultiProviderLLMClient(settings=settings)
+    calls: list[str] = []
+
+    async def fake_compat(**kwargs: object) -> LLMResult[RouterOutput]:
+        calls.append(str(kwargs["model"]))
+        raise LLMProviderError("groq", "HTTP 401: Invalid API Key", retryable=False)
+
+    client._call_openai_compat = fake_compat  # type: ignore[method-assign]
+
+    with pytest.raises(LLMProviderError, match="HTTP 401"):
+        await client._invoke_provider(
+            provider="groq",
+            tier="fast",
+            system_prompt="sys",
+            user_prompt="usr",
+            response_schema=RouterOutput,
+            temperature=0.0,
+        )
+    assert calls == ["llama-3.1-8b-instant"]
+
+
+@pytest.mark.asyncio
+async def test_call_openai_compat_includes_max_tokens_in_payload() -> None:
+    settings = Settings(groq_api_key="fake-groq-key")
+    client = MultiProviderLLMClient(settings=settings)
+    expected_json = RouterOutput(
+        detected_language="en",
+        intent="faq_pricing",
+        sentiment="neutral",
+        target_agent="2_rag",
+    ).model_dump_json()
+
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {
+        "choices": [{"message": {"content": expected_json}}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
+    }
+    mock_http = MagicMock()
+    mock_http.post = AsyncMock(return_value=mock_resp)
+
+    with patch("app.services.llm_client._shared_http", return_value=mock_http):
+        res = await client._call_openai_compat(
+            provider="groq",
+            api_key="fake-groq-key",
+            base_url="https://api.groq.com/openai/v1",
+            model="openai/gpt-oss-20b",
+            max_tokens=768,
+            system_prompt="sys",
+            user_prompt="usr",
+            response_schema=RouterOutput,
+            temperature=0.0,
+        )
+
+    assert res.provider == "groq"
+    sent_payload = mock_http.post.call_args.kwargs["json"]
+    assert sent_payload["max_tokens"] == 768
+    assert sent_payload["model"] == "openai/gpt-oss-20b"

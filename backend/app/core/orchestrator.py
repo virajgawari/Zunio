@@ -647,9 +647,32 @@ async def _process_inbound_message_impl(
                     booking_notes = (
                         f"Pre-visit intake: {intake_notes_clean}" if intake_notes_clean else None
                     )
-                    if is_token_queue:
+                    try:
+                        appointment = await cal_svc.book_appointment(
+                            db,
+                            tenant=tenant,
+                            lead=lead,
+                            slot=booking_out.selected_slot,
+                            service_name=svc_name,
+                            quoted_price=booking_out.quoted_price,
+                            notes=booking_notes,
+                        )
+                    except CalendarNotConnectedError:
+                        appointment = await book_local_appointment(
+                            db,
+                            tenant=tenant,
+                            lead=lead,
+                            slot=booking_out.selected_slot,
+                            service_name=svc_name,
+                            quoted_price=booking_out.quoted_price,
+                            notes=booking_notes,
+                        )
+                    if is_token_queue or getattr(tenant, "require_booking_approval", False):
                         active_sess = resolve_active_session(tenant)
                         contact_phone = effective_contact_phone(lead) or lead.customer_phone
+                        token_notes = f"{svc_name} · {booking_out.selected_slot.start_iso}"
+                        if intake_notes_clean:
+                            token_notes = f"{token_notes} · {intake_notes_clean}"
                         await request_token(
                             db,
                             tenant,
@@ -658,29 +681,8 @@ async def _process_inbound_message_impl(
                             session_key=active_sess["key"],
                             source="web" if lead.customer_phone.startswith("web_") else "whatsapp",
                             lead_id=lead.id,
-                            notes=booking_notes or svc_name,
+                            notes=token_notes,
                         )
-                    else:
-                        try:
-                            appointment = await cal_svc.book_appointment(
-                                db,
-                                tenant=tenant,
-                                lead=lead,
-                                slot=booking_out.selected_slot,
-                                service_name=svc_name,
-                                quoted_price=booking_out.quoted_price,
-                                notes=booking_notes,
-                            )
-                        except CalendarNotConnectedError:
-                            appointment = await book_local_appointment(
-                                db,
-                                tenant=tenant,
-                                lead=lead,
-                                slot=booking_out.selected_slot,
-                                service_name=svc_name,
-                                quoted_price=booking_out.quoted_price,
-                                notes=booking_notes,
-                            )
                     lead.proposed_slots = []
                     _apply_safe_transition(lead, "BOOKED")
                 else:
