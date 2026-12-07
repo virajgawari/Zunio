@@ -188,6 +188,8 @@ CREATE TABLE IF NOT EXISTS leads (
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS contact_phone TEXT;
 -- Off-topic gate: consecutive non-genuine (chit-chat/spam) messages
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS offtopic_count INTEGER NOT NULL DEFAULT 0;
+-- Test Chat isolation: /chat owner preview leads are excluded from Inbox/Chaser/ROI
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS is_test BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE INDEX IF NOT EXISTS idx_leads_tenant_state ON leads (tenant_id, state);
 CREATE INDEX IF NOT EXISTS idx_leads_chaser_scan ON leads (state, chaser_step, last_outbound_msg_at);
@@ -426,3 +428,9 @@ CREATE TABLE IF NOT EXISTS crawl_pages (
 
 CREATE INDEX IF NOT EXISTS idx_crawl_pages_job_status ON crawl_pages (job_id, status);
 CREATE INDEX IF NOT EXISTS idx_crawl_pages_tenant ON crawl_pages (tenant_id);
+
+-- Fallback contact person & non-stopping chat when AI lacks context
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS escalation_contact_name TEXT;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS escalation_contact_phone TEXT;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS escalation_contact_email TEXT;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS continue_chat_on_no_context BOOLEAN NOT NULL DEFAULT TRUE;

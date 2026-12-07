@@ -9,7 +9,7 @@ import { ProductsPanel } from "@/components/onboarding/ProductsPanel";
 import { WebsiteCrawlPanel } from "@/components/onboarding/WebsiteCrawlPanel";
 import { AnimatedCollapse, PageFadeIn } from "@/components/ui/MotionPrimitives";
 import { normalizeTier, PLANS, type PlanTier } from "@/lib/plans";
-import { GCAL_COMING_SOON, WHATSAPP_COMING_SOON } from "@/lib/features";
+import { BILLING_LIVE, GCAL_COMING_SOON, WHATSAPP_COMING_SOON } from "@/lib/features";
 import {
   api,
   ApiError,
@@ -1706,12 +1706,15 @@ export default function OnboardingPage() {
           <div className="space-y-6" data-testid="plan-step">
             <div>
               <span className="inline-block rounded-full bg-[#E8F1EC] px-2.5 py-0.5 text-[11px] font-medium text-[#1B4332] ring-1 ring-inset ring-[#BBD3C6]">
-                Booking link active · 7-day trial
+                {BILLING_LIVE
+                  ? "Booking link active · 7-day trial"
+                  : "Founder Pilot · Free trial (No card required)"}
               </span>
               <h2 className="font-display mt-2 text-xl font-semibold text-[#1F1C18]">Choose your plan</h2>
               <p className="mt-1 text-sm text-[#6B645C]">
-                Plans differ by how many AI replies you get each month. Need more? Add 1,000 extra
-                replies any time. You can change plans whenever you like.
+                {BILLING_LIVE
+                  ? "Plans differ by how many AI replies you get each month. Need more? Add 1,000 extra replies any time. You can change plans whenever you like."
+                  : "Online checkout is not active during the Founder Pilot — no card or UPI mandate is charged right now. Pick the tier you plan to use after your free trial."}
               </p>
             </div>
 

@@ -60,6 +60,7 @@ EXPECTED_INDEXES: tuple[str, ...] = (
 EXPECTED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("leads", "contact_phone"),
     ("leads", "offtopic_count"),
+    ("leads", "is_test"),
     ("tenants", "offtopic_limit"),
     ("tenants", "addon_replies"),
     ("tenants", "addon_month"),
@@ -79,6 +80,10 @@ EXPECTED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("crawl_jobs", "products_available"),
     ("crawl_jobs", "products_planned"),
     ("crawl_jobs", "pages_available"),
+    ("tenants", "escalation_contact_name"),
+    ("tenants", "escalation_contact_phone"),
+    ("tenants", "escalation_contact_email"),
+    ("tenants", "continue_chat_on_no_context"),
 )
 
 

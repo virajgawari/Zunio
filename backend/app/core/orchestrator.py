@@ -90,12 +90,53 @@ QUOTA_HANDOVER_REPLIES: dict[str, str] = {
 }
 
 
+NO_CONTEXT_CONTINUE_REPLIES: dict[LanguageCode, str] = {
+    "en": (
+        "I don't have enough information to answer that accurately. "
+        "Please contact {contact} directly for this detail. "
+        "If you have any other questions, feel free to ask — I'm happy to help!"
+    ),
+    "hi": (
+        "मेरे पास इस सवाल का सही जवाब देने के लिए पर्याप्त जानकारी नहीं है। "
+        "कृपया इस जानकारी के लिए सीधे {contact} से संपर्क करें। "
+        "अगर आपका कोई और सवाल है, तो बेझिझक पूछें — मैं मदद के लिए यहाँ हूँ!"
+    ),
+    "mr": (
+        "या प्रश्नाचे अचूक उत्तर देण्यासाठी माझ्याकडे पुरेशी माहिती नाही। "
+        "कृपया या तपशीलासाठी थेट {contact} यांच्याशी संपर्क साधा। "
+        "तुमचा इतर कोणताही प्रश्न असल्यास नक्की विचारा — मी मदत करायला तयार आहे!"
+    ),
+    "hinglish": (
+        "Mere paas is sawal ka sahi jawab dene ke liye kaafi information nahi hai. "
+        "Kripya is detail ke liye seedhe {contact} se contact karein. "
+        "Agar aapka koi aur sawal hai toh zaroor poochein — main madad kar sakta hoon!"
+    ),
+}
+
+
+def _fallback_contact_label(tenant: Tenant) -> str:
+    name = (
+        (getattr(tenant, "escalation_contact_name", None) or "").strip()
+        or (tenant.owner_name or "").strip()
+        or "the business owner"
+    )
+    phone = (
+        (getattr(tenant, "escalation_contact_phone", None) or "").strip()
+        or (tenant.owner_whatsapp_phone or "").strip()
+    )
+    email = (getattr(tenant, "escalation_contact_email", None) or "").strip()
+    details = [p for p in (phone, email) if p]
+    if details:
+        return f"{name} ({', '.join(details)})"
+    return name
+
+
 def _owner_label(tenant: Tenant) -> str:
-    owner = (tenant.owner_name or "").strip() or "the business owner"
-    phone = (tenant.owner_whatsapp_phone or "").strip()
-    if phone:
-        owner = f"{owner} ({phone})"
-    return owner
+    return _fallback_contact_label(tenant)
+
+
+def _no_context_continue_reply(tenant: Tenant, language: LanguageCode) -> str:
+    return NO_CONTEXT_CONTINUE_REPLIES[language].format(contact=_fallback_contact_label(tenant))
 
 
 def _offtopic_reply(tenant: Tenant, language: LanguageCode) -> str:
@@ -502,6 +543,18 @@ async def _process_inbound_message_impl(
             cited_ids = booking_out.cited_chunk_ids
             critic_slots = [*proposed_slots, *available_slots]
 
+        canned_no_context = (
+            source_agent == "2_rag"
+            and rag_out is not None
+            and (not retrieved_chunks or not rag_out.has_sufficient_context)
+        )
+        keep_chat_open = canned_no_context and (
+            getattr(tenant, "continue_chat_on_no_context", None) is not False
+        )
+        if keep_chat_open:
+            draft_reply = _no_context_continue_reply(tenant, router_out.detected_language)
+            cited_ids = []
+
         # Pre-Flight Critic audit
         critic_in = CriticInput(
             tenant_id=tenant.id,
@@ -510,11 +563,6 @@ async def _process_inbound_message_impl(
             source_agent=source_agent,
             grounding_chunks=grounding_chunks,
             available_slots=critic_slots,
-        )
-        canned_no_context = (
-            source_agent == "2_rag"
-            and rag_out is not None
-            and (not retrieved_chunks or not rag_out.has_sufficient_context)
         )
         if served_from_cache or canned_no_context:
             # Cached answers were already LLM-approved; re-run only the deterministic
@@ -551,15 +599,19 @@ async def _process_inbound_message_impl(
             appointment: Appointment | None = None
 
             if source_agent == "2_rag" and rag_out is not None:
-                _apply_safe_transition(
-                    lead,
-                    rag_out.suggested_next_state,
-                    escalation_reason=(
-                        "Insufficient knowledge base context for customer query."
-                        if rag_out.suggested_next_state == "ESCALATED"
-                        else None
-                    ),
-                )
+                if keep_chat_open:
+                    if lead.state in (LeadState.NEW, LeadState.COLD):
+                        _apply_safe_transition(lead, LeadState.QUALIFYING.value)
+                else:
+                    _apply_safe_transition(
+                        lead,
+                        rag_out.suggested_next_state,
+                        escalation_reason=(
+                            "Insufficient knowledge base context for customer query."
+                            if rag_out.suggested_next_state == "ESCALATED"
+                            else None
+                        ),
+                    )
             elif source_agent == "3_booking" and booking_out is not None:
                 if booking_out.customer_name:
                     lead.customer_name = booking_out.customer_name

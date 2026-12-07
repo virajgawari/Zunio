@@ -30,6 +30,7 @@ from app.core.config import Settings
 from app.core.models import Appointment, AppointmentStatus, Lead, PlanStatus, Tenant
 from app.core.phone import effective_contact_phone
 from app.core.security import decrypt_token
+from app.core.state_machine import BillingInactiveError, assert_billing_active
 from app.services.notify import OwnerEmail, send_owner_email
 from app.services.usage import usage_context
 from app.services.whatsapp_v4 import WhatsAppAPIError, WhatsAppCloudClient
@@ -181,10 +182,20 @@ async def run_reminder_batch(
             Appointment.kind == "booking",
             Appointment.start_time > now + TWO_HOUR_WINDOW[0],
             Appointment.start_time <= now + DAY_BEFORE_WINDOW[1],
+            Tenant.is_suspended.is_(False),
             Tenant.plan_status.in_([PlanStatus.TRIAL, PlanStatus.ACTIVE]),
         )
     )
-    rows = [tuple(r) for r in (await db.execute(stmt)).all()]
+    raw_rows = [tuple(r) for r in (await db.execute(stmt)).all()]
+    rows = []
+    for appt, tenant, lead in raw_rows:
+        if getattr(tenant, "is_suspended", False):
+            continue
+        try:
+            assert_billing_active(tenant, now_utc=now)
+        except BillingInactiveError:
+            continue
+        rows.append((appt, tenant, lead))
     due = due_reminders(rows, now)  # type: ignore[arg-type]
 
     whatsapp_sent = 0

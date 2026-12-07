@@ -13,6 +13,7 @@ import {
   errMsg,
   formatLeadState,
   formatStatus,
+  inr,
   num,
   statusTone,
   usd,
@@ -22,6 +23,7 @@ import { PLANS, normalizeTier } from "@/lib/plans";
 import {
   api,
   type AdminChatMessage,
+  type AdminCostRow,
   type AdminLeadRow,
   type AdminTenantDetail,
   type PlanStatus,
@@ -33,6 +35,7 @@ export default function AdminTenantPage() {
   const { id } = useParams<{ id: string }>();
   const [t, setT] = useState<AdminTenantDetail | null>(null);
   const [leads, setLeads] = useState<AdminLeadRow[]>([]);
+  const [modelCosts, setModelCosts] = useState<AdminCostRow[]>([]);
   const [chat, setChat] = useState<{ lead: AdminLeadRow; messages: AdminChatMessage[] } | null>(null);
   const [loadingLeadId, setLoadingLeadId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -55,9 +58,14 @@ export default function AdminTenantPage() {
   const load = useCallback(async () => {
     setError(null);
     try {
-      const [d, l] = await Promise.all([api.adminTenant(id), api.adminLeads(id)]);
+      const [d, l, mc] = await Promise.all([
+        api.adminTenant(id),
+        api.adminLeads(id),
+        api.adminCosts("model", id),
+      ]);
       setT(d);
       setLeads(l);
+      setModelCosts(mc);
       setTier(normalizeTier(d.plan_tier));
       setStatus(d.plan_status as PlanStatus);
       setCap(String(d.monthly_token_cap));
@@ -280,9 +288,9 @@ export default function AdminTenantPage() {
           sub={`${t.token_cap_used_pct.toFixed(0)}% of ${num(t.monthly_token_cap)}`}
           tone={t.token_cap_used_pct >= 80 ? "bad" : undefined}
         />
-        <Stat label="AI cost" value={usd(t.month_cost_usd, 4)} />
-        <Stat label="MRR" value={usd(t.mrr_usd)} tone="good" />
-        <Stat label="Margin" value={usd(t.margin_usd)} tone={t.margin_usd < 0 ? "bad" : "good"} />
+        <Stat label="AI cost" value={usd(t.month_cost_usd, 4)} sub={inr(t.month_cost_inr, 2)} />
+        <Stat label="MRR" value={usd(t.mrr_usd)} sub={inr(t.mrr_inr, 0)} tone="good" />
+        <Stat label="Margin" value={usd(t.margin_usd)} sub={inr(t.margin_inr, 0)} tone={t.margin_usd < 0 ? "bad" : "good"} />
         <Stat label="Appointments" value={num(t.appointments_total)} />
         <Stat label="Knowledge chunks" value={num(t.knowledge_chunks)} />
         <Stat
@@ -292,6 +300,38 @@ export default function AdminTenantPage() {
         />
         <Stat label="Last activity" value={when(t.last_activity_at)} compact />
       </dl>
+
+      <section className="rounded-xl border border-[#E6DFD5] bg-white p-4 shadow-2xs">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-[#1F1C18]">AI usage by model (last 30 days)</h3>
+          <Link
+            href={`/admin/costs?tenant_id=${t.id}`}
+            className="inline-flex min-h-9 items-center text-xs font-medium text-[#1B4332] underline"
+          >
+            View full usage &amp; cost breakdown →
+          </Link>
+        </div>
+        <Table head={["Model", "Cost (USD)", "Cost (INR)", "Calls", "Failures", "Tokens"]}>
+          {modelCosts.length === 0 ? (
+            <tr>
+              <td colSpan={6} className="px-4 py-6 text-center text-xs text-[#6B645C]">
+                No AI usage recorded in the last 30 days.
+              </td>
+            </tr>
+          ) : (
+            modelCosts.map((c) => (
+              <tr key={c.key}>
+                <td className="px-4 py-2.5 font-mono text-xs text-[#1F1C18]">{c.key}</td>
+                <td className="px-4 py-2.5 font-mono text-xs">{usd(c.cost_usd, 4)}</td>
+                <td className="px-4 py-2.5 font-mono text-xs text-[#5C554D]">{inr(c.cost_inr, 2)}</td>
+                <td className="px-4 py-2.5 font-mono text-xs">{num(c.calls)}</td>
+                <td className={`px-4 py-2.5 font-mono text-xs ${c.failures ? "text-[#B91C1C]" : ""}`}>{num(c.failures)}</td>
+                <td className="px-4 py-2.5 font-mono text-xs">{num(c.prompt_tokens + c.completion_tokens)}</td>
+              </tr>
+            ))
+          )}
+        </Table>
+      </section>
 
       <section className="rounded-xl border border-[#E6DFD5] bg-white p-4 shadow-2xs">
         <h3 className="text-sm font-semibold text-[#1F1C18]">Plan &amp; token cap</h3>

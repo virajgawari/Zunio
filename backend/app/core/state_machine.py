@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from app.core.models import Lead, LeadState, PlanStatus, Tenant
 
 ALLOWED_TRANSITIONS: dict[LeadState, frozenset[LeadState]] = {
@@ -30,14 +32,29 @@ class BillingInactiveError(PermissionError):
     """Raised when a tenant's plan_status blocks AI pipeline execution."""
 
 
+def _as_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
+def is_trial_expired(tenant: Tenant, now: datetime | None = None) -> bool:
+    if tenant.plan_status != PlanStatus.TRIAL or tenant.trial_ends_at is None:
+        return False
+    current = _as_utc(now) if now is not None else datetime.now(UTC)
+    return _as_utc(tenant.trial_ends_at) < current
+
+
 def is_billing_active(plan_status: PlanStatus) -> bool:
     return plan_status in ACTIVE_BILLING_STATUSES
 
 
-def assert_billing_active(tenant: Tenant) -> None:
+def assert_billing_active(tenant: Tenant, *, now_utc: datetime | None = None) -> None:
     if not is_billing_active(tenant.plan_status):
         raise BillingInactiveError(
             f"Tenant {tenant.id} plan_status is '{tenant.plan_status.value}'; AI pipeline blocked."
+        )
+    if is_trial_expired(tenant, now=now_utc):
+        raise BillingInactiveError(
+            f"Tenant {tenant.id} trial expired; AI pipeline blocked."
         )
 
 

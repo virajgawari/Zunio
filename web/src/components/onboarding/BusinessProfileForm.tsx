@@ -197,6 +197,12 @@ export function BusinessProfileCard({
   const [addressParts, setAddressParts] = useState<StructuredAddress>(() => parseAddress(tenant.address));
   const [lat, setLat] = useState<number | null>(tenant.latitude ?? null);
   const [lon, setLon] = useState<number | null>(tenant.longitude ?? null);
+  const [continueOnNoContext, setContinueOnNoContext] = useState(
+    tenant.continue_chat_on_no_context !== false
+  );
+  const [contactName, setContactName] = useState(tenant.escalation_contact_name ?? "");
+  const [contactPhone, setContactPhone] = useState(tenant.escalation_contact_phone ?? "");
+  const [contactEmail, setContactEmail] = useState(tenant.escalation_contact_email ?? "");
   const [pinTouched, setPinTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [geocoding, setGeocoding] = useState(false);
@@ -276,6 +282,10 @@ export function BusinessProfileCard({
         location_enabled: location,
         website_url: trimmedWebsite || null,
         address: nextAddress || null,
+        escalation_contact_name: contactName.trim() || null,
+        escalation_contact_phone: contactPhone.trim() || null,
+        escalation_contact_email: contactEmail.trim() || null,
+        continue_chat_on_no_context: continueOnNoContext,
         address_parts: hasAddressDetails
           ? addressParts
           : {
@@ -479,6 +489,55 @@ export function BusinessProfileCard({
           </button>
         </div>
       )}
+      <div className="space-y-3 rounded-xl border border-[#E6DFD5] bg-white p-4">
+        <div>
+          <h4 className="text-xs font-semibold text-[#1F1C18]">
+            Fallback contact (when AI lacks info)
+          </h4>
+          <p className="mt-0.5 text-[11px] text-[#6B645C]">
+            When the AI doesn&apos;t have enough data to answer a question, it shares this
+            person&apos;s contact details (defaults to the business owner if left blank).
+          </p>
+        </div>
+        {toggle(
+          "Keep chat open when AI doesn't have enough info (share contact details and keep answering other questions)",
+          continueOnNoContext,
+          setContinueOnNoContext
+        )}
+        <div className="grid gap-3 sm:grid-cols-3">
+          <label className="block">
+            <span className="text-[11px] font-medium text-[#575049]">Contact person name</span>
+            <input
+              value={contactName}
+              onChange={(e) => setContactName(e.target.value)}
+              maxLength={120}
+              placeholder="e.g. Front Desk / Rahul (defaults to owner)"
+              className={inputClass}
+            />
+          </label>
+          <label className="block">
+            <span className="text-[11px] font-medium text-[#575049]">Contact phone / WhatsApp</span>
+            <input
+              value={contactPhone}
+              onChange={(e) => setContactPhone(e.target.value)}
+              maxLength={32}
+              placeholder="e.g. +91 98765 43210 (defaults to owner)"
+              className={inputClass}
+            />
+          </label>
+          <label className="block">
+            <span className="text-[11px] font-medium text-[#575049]">Contact email (optional)</span>
+            <input
+              type="email"
+              value={contactEmail}
+              onChange={(e) => setContactEmail(e.target.value)}
+              maxLength={255}
+              placeholder="desk@yourbusiness.in"
+              className={inputClass}
+            />
+          </label>
+        </div>
+      </div>
       <div className="flex items-center gap-3">
         <button
           type="button"

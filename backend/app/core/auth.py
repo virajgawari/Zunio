@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -25,6 +26,8 @@ SESSION_COOKIE_NAME = "zeroleak_session"
 ADMIN_RETURN_COOKIE_NAME = "zeroleak_admin_return"
 ADMIN_SESSION_MINUTES = 720  # standalone founder admin sessions last 12 h
 PBKDF2_ITERATIONS = 600_000
+_PBKDF2_SEMAPHORE = asyncio.Semaphore(4)
+_DUMMY_PASSWORD_HASH = f"pbkdf2_sha256${PBKDF2_ITERATIONS}${'A' * 24}${'A' * 44}"
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 _bearer_scheme = HTTPBearer(auto_error=False)
@@ -87,6 +90,23 @@ def verify_password(password: str, stored_hash: str | None) -> bool:
         return False
     derived = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
     return hmac.compare_digest(derived, expected)
+
+
+async def hash_password_async(password: str) -> str:
+    """Run PBKDF2 hashing in a bounded worker thread so it never blocks the event loop."""
+    async with _PBKDF2_SEMAPHORE:
+        return await asyncio.to_thread(hash_password, password)
+
+
+async def verify_password_async(password: str, stored_hash: str | None) -> bool:
+    """Run PBKDF2 verification in a bounded worker thread so it never blocks the event loop."""
+    async with _PBKDF2_SEMAPHORE:
+        return await asyncio.to_thread(verify_password, password, stored_hash)
+
+
+async def verify_dummy_password_async(password: str) -> None:
+    """Equalize timing when a user record is not found."""
+    await verify_password_async(password, _DUMMY_PASSWORD_HASH)
 
 
 # ---------------------------------------------------------------------------
@@ -231,6 +251,31 @@ def create_password_reset_token(
         "exp": int((now + timedelta(minutes=PASSWORD_RESET_TTL_MINUTES)).timestamp()),
     }
     return _jwt_encode(payload, cfg.secret_key)
+
+
+def create_gcal_oauth_state(
+    tenant_id: uuid.UUID, settings: Settings | None = None
+) -> str:
+    """Create a short-lived signed OAuth state token bound to a tenant_id."""
+    cfg = settings or get_settings()
+    now = datetime.now(UTC)
+    payload = {
+        "sub": str(tenant_id),
+        "token_type": "gcal_oauth",
+        "nonce": secrets.token_hex(8),
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(minutes=15)).timestamp()),
+    }
+    return _jwt_encode(payload, cfg.secret_key)
+
+
+def verify_gcal_oauth_state(state: str, settings: Settings | None = None) -> uuid.UUID:
+    """Verify signed OAuth state token and return the bound tenant_id."""
+    cfg = settings or get_settings()
+    raw = _jwt_decode(state, cfg.secret_key)
+    if raw.get("token_type") != "gcal_oauth":
+        raise ValueError("Invalid OAuth state type.")
+    return uuid.UUID(str(raw["sub"]))
 
 
 def peek_password_reset_tenant_id(token: str, settings: Settings | None = None) -> uuid.UUID:

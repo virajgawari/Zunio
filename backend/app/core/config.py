@@ -29,6 +29,7 @@ class Settings(BaseSettings):
 
     # Auth, RBAC & Rate Limiting (Phase 5)
     auth_required: bool = False
+    invite_code: str = ""
     jwt_expire_minutes: int = 60 * 24 * 7  # 7 days
     visitor_token_expire_minutes: int = 60 * 24  # 24 hours
     founder_admin_email: str = ""
@@ -36,6 +37,8 @@ class Settings(BaseSettings):
     founder_admin_password_hash: str = ""
     rate_limit_ip_per_minute: int = 20
     rate_limit_tenant_per_minute: int = 200
+    trusted_proxy_hops: int = 1
+    billing_live: bool = False
 
     # Neon PostgreSQL
     database_url: str = ""

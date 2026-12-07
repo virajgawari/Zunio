@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { Badge, ErrorBox, Table, errMsg, formatStatus, num, statusTone, usd, when } from "@/components/admin";
+import { Badge, ErrorBox, Table, errMsg, formatStatus, inr, num, statusTone, usd, when } from "@/components/admin";
 import { api, type AdminTenantSummary } from "@/lib/api";
 
 const PAGE_SIZE = 25;
@@ -153,11 +153,15 @@ export default function AdminTenants() {
                 </div>
                 <div>
                   <dt className="text-[#6B645C]">AI Cost / MRR</dt>
-                  <dd className="font-mono text-[#1F1C18]">{usd(t.month_cost_usd, 4)} / {usd(t.mrr_usd)}</dd>
+                  <dd className="font-mono text-[#1F1C18]">
+                    {usd(t.month_cost_usd, 4)} ({inr(t.month_cost_inr, 2)}) / {usd(t.mrr_usd)} ({inr(t.mrr_inr, 0)})
+                  </dd>
                 </div>
                 <div>
                   <dt className="text-[#6B645C]">Margin</dt>
-                  <dd className={`font-mono ${t.margin_usd < 0 ? "text-[#B91C1C]" : "text-[#1F1C18]"}`}>{usd(t.margin_usd)}</dd>
+                  <dd className={`font-mono ${t.margin_usd < 0 ? "text-[#B91C1C]" : "text-[#1F1C18]"}`}>
+                    {usd(t.margin_usd)} ({inr(t.margin_inr, 0)})
+                  </dd>
                 </div>
               </dl>
               <p className="mt-2 text-[11px] text-[#6B645C]">Last active: {when(t.last_activity_at)}</p>
@@ -187,9 +191,18 @@ export default function AdminTenants() {
                   <p className="mt-1 text-xs capitalize text-[#6B645C]">{t.plan_tier}</p>
                 </td>
                 <td className="px-4 py-3 font-mono text-xs">{num(t.month_tokens)} / {num(t.monthly_token_cap)}</td>
-                <td className="px-4 py-3 font-mono text-xs">{usd(t.month_cost_usd, 4)}</td>
-                <td className="px-4 py-3 font-mono text-xs">{usd(t.mrr_usd)}</td>
-                <td className={`px-4 py-3 font-mono text-xs ${t.margin_usd < 0 ? "text-[#B91C1C]" : ""}`}>{usd(t.margin_usd)}</td>
+                <td className="px-4 py-3 font-mono text-xs">
+                  <div>{usd(t.month_cost_usd, 4)}</div>
+                  <div className="text-[11px] text-[#6B645C]">{inr(t.month_cost_inr, 2)}</div>
+                </td>
+                <td className="px-4 py-3 font-mono text-xs">
+                  <div>{usd(t.mrr_usd)}</div>
+                  <div className="text-[11px] text-[#6B645C]">{inr(t.mrr_inr, 0)}</div>
+                </td>
+                <td className={`px-4 py-3 font-mono text-xs ${t.margin_usd < 0 ? "text-[#B91C1C]" : ""}`}>
+                  <div>{usd(t.margin_usd)}</div>
+                  <div className="text-[11px] text-[#6B645C]">{inr(t.margin_inr, 0)}</div>
+                </td>
                 <td className="px-4 py-3 text-xs text-[#6B645C]">{when(t.last_activity_at)}</td>
               </tr>
             ))

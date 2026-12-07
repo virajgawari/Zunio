@@ -207,7 +207,7 @@ def test_select_plan_endpoint() -> None:
     )
     assert res.status_code == 200
     assert res.json()["billing_provider"] == "razorpay"
-    assert res.json()["plan_tier"] == "growth"
+    assert res.json()["plan_tier"] == "starter"
     assert res.json()["plan_status"] == "trial"
 
 

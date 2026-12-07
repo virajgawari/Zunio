@@ -26,7 +26,7 @@ from app.core.models import (
     Tenant,
 )
 from app.core.orchestrator import OrchestratorResult
-from app.core.rate_limit import SlidingWindowRateLimiter
+from app.core.rate_limit import SlidingWindowRateLimiter, _extract_message_tokens
 from app.main import create_app
 
 
@@ -117,6 +117,31 @@ class _ProofRoiDB:
                     if (tid is None or l.tenant_id == tid)
                     and (lid is None or l.id == lid)
                     and (phone is None or l.customer_phone == phone)
+                ]
+            )
+
+        if "sum(" in sql.lower() and "FROM messages" in sql:
+            tid = next((v for k, v in params.items() if "tenant_id" in k), None)
+            return _FakeResult(
+                [
+                    sum(
+                        _extract_message_tokens(m.token_usage)
+                        for m in self.messages
+                        if tid is None or m.tenant_id == tid
+                    )
+                ]
+            )
+
+        if "count(messages.id)" in sql.lower():
+            tid = next((v for k, v in params.items() if "tenant_id" in k), None)
+            return _FakeResult(
+                [
+                    sum(
+                        1
+                        for m in self.messages
+                        if (tid is None or m.tenant_id == tid)
+                        and m.direction == MessageDirection.INBOUND
+                    )
                 ]
             )
 

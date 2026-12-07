@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.db import get_session_factory
 from app.core.models import CrawlJob, CrawlPage, KnowledgeChunk, Product, Tenant
+from app.core.state_machine import BillingInactiveError, assert_billing_active
 from app.services.answer_cache import invalidate_tenant
 from app.services.billing import crawl_page_limit_for
 from app.services.business_profile import products_on
@@ -707,6 +708,16 @@ async def _work_job(
             job.status, job.error, job.finished_at = "failed", "Tenant missing.", _utcnow()
             await db.commit()
             return True
+        if tenant.is_suspended:
+            job.status, job.error, job.finished_at = "failed", "Tenant suspended.", _utcnow()
+            await db.commit()
+            return True
+        try:
+            assert_billing_active(tenant)
+        except BillingInactiveError as exc:
+            job.status, job.error, job.finished_at = "failed", str(exc), _utcnow()
+            await db.commit()
+            return True
         if not job.sitemap_checked:
             try:
                 await discover(db, job, ctx)
@@ -729,6 +740,9 @@ def _new_ctx() -> _Ctx:
     return _Ctx(client=httpx.AsyncClient(timeout=10.0, follow_redirects=False))
 
 
+_CRAWL_SEMAPHORE = asyncio.Semaphore(4)
+
+
 async def run_crawl_for_job(
     job_id: uuid.UUID,
     *,
@@ -737,14 +751,15 @@ async def run_crawl_for_job(
 ) -> None:
     """Background task started by the API: own session, own time budget."""
     factory = session_factory or get_session_factory()
-    ctx = _new_ctx()
-    try:
-        async with factory() as db:
-            await _work_job(db, job_id, ctx, time.monotonic() + budget)
-    except Exception:  # noqa: BLE001
-        logger.exception("crawl job %s crashed", job_id)
-    finally:
-        await ctx.client.aclose()
+    async with _CRAWL_SEMAPHORE:
+        ctx = _new_ctx()
+        try:
+            async with factory() as db:
+                await _work_job(db, job_id, ctx, time.monotonic() + budget)
+        except Exception:  # noqa: BLE001
+            logger.exception("crawl job %s crashed", job_id)
+        finally:
+            await ctx.client.aclose()
 
 
 async def run_crawl_batch(

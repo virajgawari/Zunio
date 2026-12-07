@@ -10,19 +10,30 @@ from collections import deque
 from datetime import UTC, datetime
 
 from fastapi import HTTPException, Request, status
-from sqlalchemy import func, select
+from sqlalchemy import BigInteger, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.core.models import Message, MessageDirection, Tenant
+from app.core.models import Lead, Message, MessageDirection, Tenant
 
 
 class SlidingWindowRateLimiter:
     """Thread-safe in-memory sliding-window rate limiter keyed by IP or tenant."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_keys: int = 50_000) -> None:
         self._buckets: dict[str, deque[float]] = {}
         self._lock = threading.Lock()
+        self._max_keys = max(1, max_keys)
+        self._ops = 0
+
+    def _evict_stale(self, cutoff: float) -> None:
+        stale = [k for k, q in self._buckets.items() if not q or q[-1] <= cutoff]
+        for k in stale:
+            del self._buckets[k]
+        # Hard cap: if still above max_keys, drop oldest-inserted entries
+        while len(self._buckets) >= self._max_keys:
+            oldest_key = next(iter(self._buckets))
+            del self._buckets[oldest_key]
 
     def check(
         self,
@@ -42,6 +53,12 @@ class SlidingWindowRateLimiter:
         cutoff = ts - window_seconds
 
         with self._lock:
+            self._ops += 1
+            if key not in self._buckets and (
+                len(self._buckets) >= self._max_keys or self._ops % 512 == 0
+            ):
+                self._evict_stale(cutoff)
+
             bucket = self._buckets.setdefault(key, deque())
             while bucket and bucket[0] <= cutoff:
                 bucket.popleft()
@@ -57,19 +74,26 @@ class SlidingWindowRateLimiter:
     def reset(self) -> None:
         with self._lock:
             self._buckets.clear()
+            self._ops = 0
 
 
 # Singleton instance shared by FastAPI routes (resettable in tests)
 rate_limiter = SlidingWindowRateLimiter()
 
 
-def extract_client_ip(request: Request) -> str:
-    """Resolve client IP honoring X-Forwarded-For when behind Render/Vercel proxies."""
+def extract_client_ip(request: Request, *, settings: Settings | None = None) -> str:
+    """Resolve client IP from X-Forwarded-For using trusted proxy hop count from the right.
+
+    Behind a reverse proxy (Render/Cloudflare/Vercel), the client controls leftmost entries
+    while each trusted proxy appends to the right. Reading `parts[-hops]` defeats spoofing.
+    """
+    hops = getattr(settings, "trusted_proxy_hops", 1) if settings is not None else 1
     forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        first = forwarded.split(",", 1)[0].strip()
-        if first:
-            return first
+    if forwarded and hops > 0:
+        parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+        if parts:
+            idx = max(0, len(parts) - hops)
+            return parts[idx]
     if request.client and request.client.host:
         return request.client.host
     return "unknown"
@@ -93,18 +117,35 @@ async def check_monthly_token_cap(
     tenant: Tenant,
 ) -> tuple[bool, int, int]:
     """Return `(within_cap, used_tokens, cap)` for the current UTC calendar month."""
-    cap = int(getattr(tenant, "monthly_token_cap", 500_000) or 500_000)
+    from app.services.billing import is_unlimited_account
+
+    if is_unlimited_account(tenant):
+        return True, 0, 0
+    raw_cap = getattr(tenant, "monthly_token_cap", None)
+    cap = 500_000 if raw_cap is None else int(raw_cap)
     if cap <= 0:
         return True, 0, cap
 
     now = datetime.now(UTC)
     month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    stmt = select(Message).where(
+    total_expr = func.coalesce(
+        cast(Message.token_usage["total_tokens"].astext, BigInteger),
+        func.coalesce(
+            cast(Message.token_usage["prompt_tokens"].astext, BigInteger),
+            cast(Message.token_usage["input_tokens"].astext, BigInteger),
+            0,
+        )
+        + func.coalesce(
+            cast(Message.token_usage["completion_tokens"].astext, BigInteger),
+            cast(Message.token_usage["output_tokens"].astext, BigInteger),
+            0,
+        ),
+    )
+    stmt = select(func.coalesce(func.sum(total_expr), 0)).where(
         Message.tenant_id == tenant.id,
         Message.created_at >= month_start,
     )
-    rows = (await db.execute(stmt)).scalars().all()
-    used = sum(_extract_message_tokens(m.token_usage) for m in rows)
+    used = int((await db.execute(stmt)).scalar_one() or 0)
     return used < cap, used, cap
 
 
@@ -118,12 +159,18 @@ async def count_ai_replies_this_month(
     """AI-written replies (outbound or draft) sent by this tenant in the current UTC month."""
     current = (now or datetime.now(UTC)).astimezone(UTC)
     month_start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    stmt = select(func.count()).select_from(Message).where(
-        Message.tenant_id == tenant_id,
-        Message.direction.in_((MessageDirection.OUTBOUND, MessageDirection.DRAFT)),
-        Message.agent_name.is_not(None),
-        Message.agent_name.not_in(NON_AI_REPLY_AGENTS),
-        Message.created_at >= month_start,
+    stmt = (
+        select(func.count())
+        .select_from(Message)
+        .join(Lead, Message.lead_id == Lead.id)
+        .where(
+            Message.tenant_id == tenant_id,
+            Lead.is_test.is_(False),
+            Message.direction.in_((MessageDirection.OUTBOUND, MessageDirection.DRAFT)),
+            Message.agent_name.is_not(None),
+            Message.agent_name.not_in(NON_AI_REPLY_AGENTS),
+            Message.created_at >= month_start,
+        )
     )
     return int((await db.execute(stmt)).scalar_one() or 0)
 
@@ -137,6 +184,10 @@ async def reply_usage(db: AsyncSession, tenant: Tenant) -> tuple[int, int]:
 
 
 async def reply_allowance_ok(db: AsyncSession, tenant: Tenant) -> bool:
+    from app.services.billing import is_unlimited_account
+
+    if is_unlimited_account(tenant):
+        return True
     used, limit = await reply_usage(db, tenant)
     return used < limit
 
@@ -184,7 +235,7 @@ async def enforce_chat_guardrails(
 ) -> None:
     """Enforce per-IP/per-tenant rate limits and monthly LLM token cap before calling Gemini."""
     enforce_request_rate_limit(
-        client_ip=extract_client_ip(request),
+        client_ip=extract_client_ip(request, settings=settings),
         tenant_id=tenant.id,
         settings=settings,
         limiter=limiter,

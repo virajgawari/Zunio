@@ -52,7 +52,15 @@ def _local_window(local_day: date, tz: ZoneInfo, days: int = 1) -> tuple[datetim
 
 
 async def _leads(db: AsyncSession, tenant: Tenant) -> list[Lead]:
-    return list((await db.execute(select(Lead).where(Lead.tenant_id == tenant.id))).scalars().all())
+    return list(
+        (
+            await db.execute(
+                select(Lead).where(Lead.tenant_id == tenant.id, Lead.is_test.is_(False))
+            )
+        )
+        .scalars()
+        .all()
+    )
 
 
 def _created_between(lead: Lead, since: datetime, until: datetime) -> bool:

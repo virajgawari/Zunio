@@ -24,6 +24,21 @@ TIER_REPLY_LIMITS: dict[str, int] = {"starter": 5000, "growth": 12000, "business
 
 # Website-sync page cap per tier (pages the crawler may scan and learn from).
 CRAWL_PAGE_LIMITS: dict[str, int] = {"starter": 50, "growth": 200, "business": 1000}
+TRIAL_CRAWL_PAGE_LIMIT = 10
+
+# Active knowledge_chunks cap per tier.
+KNOWLEDGE_CHUNK_LIMITS: dict[str, int] = {"starter": 150, "growth": 500, "business": 2000}
+
+# Unlimited founder test account sentinel & caps.
+FOUNDER_UNLIMITED_SUBSCRIPTION_ID = "founder_test_unlimited"
+UNLIMITED_REPLY_LIMIT = 10_000_000
+UNLIMITED_CRAWL_PAGE_LIMIT = 10_000
+UNLIMITED_KNOWLEDGE_CHUNK_LIMIT = 100_000
+
+
+def is_unlimited_account(tenant: Tenant) -> bool:
+    """True when the tenant is an internal unlimited founder/test account."""
+    return getattr(tenant, "billing_subscription_id", None) == FOUNDER_UNLIMITED_SUBSCRIPTION_ID
 
 # Optional extra replies, valid until the end of the current UTC month (no rollover).
 ADDON_PACK: dict[str, int] = {"replies": 1000, "inr": 299, "usd": 5}
@@ -82,14 +97,33 @@ GCAL_PRO_MESSAGE = "Google Calendar sync is coming soon."
 
 def tenant_has_feature(tenant: Tenant, feature: str) -> bool:
     """True when the tenant's plan tier includes ``feature``."""
+    if is_unlimited_account(tenant):
+        return True
     if feature in PRO_FEATURES:
         return normalize_tier(tenant.plan_tier) != "starter"
     return True
 
 
+def is_unpaid_trial(tenant: Tenant) -> bool:
+    """True when the tenant is on a trial without an active payment subscription."""
+    return tenant.plan_status == PlanStatus.TRIAL and not tenant.billing_subscription_id
+
+
 def crawl_page_limit_for(tenant: Tenant) -> int:
     """Pages the website crawler may scan for this tenant's plan."""
-    return CRAWL_PAGE_LIMITS[normalize_tier(tenant.plan_tier)]
+    if is_unlimited_account(tenant):
+        return UNLIMITED_CRAWL_PAGE_LIMIT
+    tier_cap = CRAWL_PAGE_LIMITS[normalize_tier(tenant.plan_tier)]
+    if is_unpaid_trial(tenant):
+        return min(TRIAL_CRAWL_PAGE_LIMIT, tier_cap)
+    return tier_cap
+
+
+def knowledge_chunk_limit_for(tenant: Tenant) -> int:
+    """Maximum active knowledge_chunks allowed for this tenant's plan."""
+    if is_unlimited_account(tenant):
+        return UNLIMITED_KNOWLEDGE_CHUNK_LIMIT
+    return KNOWLEDGE_CHUNK_LIMITS[normalize_tier(tenant.plan_tier)]
 
 
 def next_tier_info(tenant: Tenant) -> dict[str, Any]:
@@ -106,8 +140,18 @@ def next_tier_info(tenant: Tenant) -> dict[str, Any]:
     }
 
 
-def price_hint(provider: BillingProvider) -> str:
+def price_hint(
+    provider: BillingProvider,
+    *,
+    billing_live: bool = True,
+    requested_tier: str | None = None,
+) -> str:
     """One-line price summary for the checkout hint (derived from the catalog, never hard-coded)."""
+    if not billing_live:
+        return (
+            "Founder Pilot active — free 7-day trial, no card required. "
+            "Online checkout will open when billing goes live."
+        )
     if provider == "razorpay":
         prices = " / ".join(f"₹{_TIER_PRICES[t]['INR']:,}" for t in TIER_REPLY_LIMITS)
         return f"Razorpay ₹1 UPI AutoPay mandate ready (7-day trial -> {prices} per month)."
@@ -121,6 +165,8 @@ def current_month_key(now: datetime | None = None) -> str:
 
 def reply_limit_for(tenant: Tenant, now: datetime | None = None) -> int:
     """Plan allowance plus any add-on replies bought for the current month."""
+    if is_unlimited_account(tenant):
+        return UNLIMITED_REPLY_LIMIT
     base = TIER_REPLY_LIMITS[normalize_tier(tenant.plan_tier)]
     addon = int(getattr(tenant, "addon_replies", 0) or 0)
     if addon and getattr(tenant, "addon_month", None) == current_month_key(now):
@@ -321,22 +367,30 @@ async def apply_billing_event(
     )
 
 
+USD_TO_INR_RATE: float = 84.0
+
+
+def usd_to_inr(amount_usd: float, digits: int = 4) -> float:
+    """Convert a USD amount to INR using USD_TO_INR_RATE."""
+    return round(float(amount_usd or 0) * USD_TO_INR_RATE, digits)
+
+
 def estimate_tenant_mrr_usd(tenant: Tenant) -> float:
     """Estimate normalized monthly recurring revenue in USD for founder admin reporting."""
-    if tenant.plan_status != PlanStatus.ACTIVE:
+    if is_unlimited_account(tenant) or tenant.plan_status != PlanStatus.ACTIVE:
         return 0.0
     if tenant.billing_provider == "dodo":
         return float(_TIER_PRICES[normalize_tier(tenant.plan_tier)]["USD"])
-    # Razorpay INR converted at ~84 INR/USD for unified MRR display
+    # Razorpay INR converted at USD_TO_INR_RATE for unified MRR display
     inr = float(_TIER_PRICES[normalize_tier(tenant.plan_tier)]["INR"])
-    return round(inr / 84.0, 2)
+    return round(inr / USD_TO_INR_RATE, 2)
 
 
 def estimate_tenant_mrr_inr(tenant: Tenant) -> float:
     """Estimate monthly recurring revenue in INR for Razorpay active tenants."""
-    if tenant.plan_status != PlanStatus.ACTIVE:
+    if is_unlimited_account(tenant) or tenant.plan_status != PlanStatus.ACTIVE:
         return 0.0
     if tenant.billing_provider == "dodo":
         usd = float(_TIER_PRICES[normalize_tier(tenant.plan_tier)]["USD"])
-        return round(usd * 84.0, 2)
+        return round(usd * USD_TO_INR_RATE, 2)
     return float(_TIER_PRICES[normalize_tier(tenant.plan_tier)]["INR"])

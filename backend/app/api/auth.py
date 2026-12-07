@@ -23,11 +23,13 @@ from app.core.auth import (
     create_password_reset_token,
     create_visitor_token,
     decode_access_token,
+    decode_visitor_token,
     ensure_unique_slug,
-    hash_password,
+    hash_password_async,
     peek_password_reset_tenant_id,
     require_authenticated_vendor,
-    verify_password,
+    verify_dummy_password_async,
+    verify_password_async,
     verify_password_reset_token,
 )
 from app.core.config import Settings, get_settings
@@ -67,6 +69,7 @@ class RegisterRequest(BaseModel):
     )
     plan_tier: str = Field(default="starter", max_length=32)
     business_type: str = Field(default="services", max_length=32)
+    invite_code: str | None = Field(default=None, max_length=64)
 
 
 class LoginRequest(BaseModel):
@@ -94,6 +97,7 @@ class AuthTokenResponse(BaseModel):
 
 
 class VisitorSessionRequest(BaseModel):
+    visitor_token: str | None = Field(default=None, max_length=2048)
     visitor_id: str | None = Field(default=None, min_length=3, max_length=64)
 
 
@@ -129,11 +133,31 @@ def _set_session_cookie(
 @router.post("/register", response_model=AuthTokenResponse, status_code=status.HTTP_201_CREATED)
 async def register_vendor(
     payload: RegisterRequest,
+    request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> AuthTokenResponse:
     """Create a new tenant with owner credentials, unique public_slug, and issue JWT."""
+    allowed, retry_after = rate_limiter.check(
+        f"register-ip:{extract_client_ip(request, settings=settings)}", limit=5, window_seconds=3600.0
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many signup attempts. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    expected_invite = settings.invite_code.strip()
+    if expected_invite and not hmac.compare_digest(
+        (payload.invite_code or "").strip(), expected_invite
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A valid pilot invite code is required to sign up.",
+        )
+
     normalized_email = payload.owner_email.strip().lower()
     existing = await db.execute(select(Tenant).where(Tenant.owner_email == normalized_email))
     if existing.scalar_one_or_none() is not None:
@@ -160,13 +184,13 @@ async def register_vendor(
         owner_email=normalized_email,
         owner_whatsapp_phone=payload.owner_whatsapp_phone.strip(),
         public_slug=slug,
-        owner_password_hash=hash_password(payload.password),
+        owner_password_hash=await hash_password_async(payload.password),
         role=role,
         service_intake_rules=[],
         monthly_token_cap=500000,
         working_hours=payload.working_hours,
         automation_mode=AutomationMode.DRAFT,
-        plan_tier=payload.plan_tier.strip() or "starter",
+        plan_tier="starter",
         plan_status=PlanStatus.TRIAL,
         trial_ends_at=now + timedelta(days=7),
         created_at=now,
@@ -194,15 +218,32 @@ async def register_vendor(
 @router.post("/login", response_model=AuthTokenResponse)
 async def login_vendor(
     payload: LoginRequest,
+    request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> AuthTokenResponse:
     """Authenticate an existing tenant owner and issue JWT + HTTP-only cookie."""
+    allowed, retry_after = rate_limiter.check(
+        f"login-ip:{extract_client_ip(request, settings=settings)}", limit=10, window_seconds=900.0
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many login attempts. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
     normalized_email = payload.email.strip().lower()
     result = await db.execute(select(Tenant).where(Tenant.owner_email == normalized_email))
     tenant = result.scalar_one_or_none()
-    if tenant is None or not verify_password(payload.password, tenant.owner_password_hash):
+    if tenant is None:
+        await verify_dummy_password_async(payload.password)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if not await verify_password_async(payload.password, tenant.owner_password_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
@@ -232,7 +273,7 @@ async def admin_login(
 ) -> AuthTokenResponse:
     """Founder-only login: email + password hash from env, no business account needed."""
     allowed, retry_after = rate_limiter.check(
-        f"admin-login-ip:{extract_client_ip(request)}", limit=5, window_seconds=900.0
+        f"admin-login-ip:{extract_client_ip(request, settings=settings)}", limit=5, window_seconds=900.0
     )
     if not allowed:
         raise HTTPException(
@@ -248,7 +289,7 @@ async def admin_login(
             detail="Admin login is not configured.",
         )
     # Always verify the password first so timing doesn't reveal whether the email matched.
-    password_ok = verify_password(payload.password, password_hash)
+    password_ok = await verify_password_async(payload.password, password_hash)
     email_ok = hmac.compare_digest(payload.email.strip().lower(), founder_email)
     if not (password_ok and email_ok):
         raise HTTPException(
@@ -278,7 +319,7 @@ async def forgot_password(
     """Email a single-use reset link. Always answers identically so emails can't be enumerated."""
     email = payload.email.strip().lower()
     ip_ok, ip_retry = rate_limiter.check(
-        f"forgot-ip:{extract_client_ip(request)}", limit=5, window_seconds=900.0
+        f"forgot-ip:{extract_client_ip(request, settings=settings)}", limit=5, window_seconds=900.0
     )
     email_ok, email_retry = rate_limiter.check(
         f"forgot-email:{email}", limit=3, window_seconds=3600.0
@@ -311,10 +352,22 @@ async def forgot_password(
 @router.post("/reset-password")
 async def reset_password(
     payload: ResetPasswordRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> dict[str, str]:
     """Set a new password using a valid, unused reset token."""
+    allowed, retry_after = rate_limiter.check(
+        f"reset-ip:{extract_client_ip(request, settings=settings)}",
+        limit=10,
+        window_seconds=3600.0,
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many password reset attempts. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
     invalid = HTTPException(
         status_code=status.HTTP_400_BAD_REQUEST,
         detail="This reset link is invalid or has expired.",
@@ -330,15 +383,16 @@ async def reset_password(
         verify_password_reset_token(payload.token, tenant.owner_password_hash, settings)
     except ValueError:
         raise invalid from None
-    tenant.owner_password_hash = hash_password(payload.new_password)
+    tenant.owner_password_hash = await hash_password_async(payload.new_password)
     await db.commit()
     return {"status": "password_updated"}
 
 
 @router.post("/logout")
 async def logout_vendor(response: Response) -> dict[str, str]:
-    """Clear the HTTP-only vendor session cookie."""
+    """Clear the HTTP-only vendor and admin-return session cookies."""
     response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    response.delete_cookie(key=ADMIN_RETURN_COOKIE_NAME, path="/")
     return {"status": "logged_out"}
 
 
@@ -407,11 +461,24 @@ async def stop_impersonation(
 @public_session_router.post("/{slug}/session", response_model=VisitorSessionResponse)
 async def create_public_visitor_session(
     slug: str,
+    request: Request,
     payload: VisitorSessionRequest | None = None,
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> VisitorSessionResponse:
     """Issue a short-lived signed Visitor Session Token scoped strictly to (tenant_id, visitor_id)."""
+    allowed, retry_after = rate_limiter.check(
+        f"pub-session:{extract_client_ip(request, settings=settings)}",
+        limit=20,
+        window_seconds=60.0,
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many session requests. Please wait a moment.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     normalized_slug = slug.strip().lower()
     result = await db.execute(select(Tenant).where(Tenant.public_slug == normalized_slug))
     tenant = result.scalar_one_or_none()
@@ -421,11 +488,29 @@ async def create_public_visitor_session(
             detail="Business not found.",
         )
 
-    visitor_id = (
-        payload.visitor_id.strip()
-        if payload and payload.visitor_id and payload.visitor_id.strip()
-        else f"web_{secrets.token_hex(8)}"
-    )
+    # Never trust a client-supplied visitor_id (prevents cross-customer IDOR).
+    # Reuse an existing visitor_id only if the caller presents a valid signed visitor_token
+    # for this exact (tenant_id, slug) with a server-issued `web_` prefix.
+    visitor_id: str | None = None
+    candidate_token = (
+        request.headers.get("X-Visitor-Token")
+        or (payload.visitor_token if payload and payload.visitor_token else "")
+    ).strip()
+    if candidate_token:
+        try:
+            existing = decode_visitor_token(candidate_token, settings)
+            if (
+                existing.tenant_id == tenant.id
+                and existing.slug == normalized_slug
+                and existing.visitor_id.startswith("web_")
+            ):
+                visitor_id = existing.visitor_id
+        except ValueError:
+            visitor_id = None
+
+    if not visitor_id:
+        visitor_id = f"web_{secrets.token_hex(16)}"
+
     token = create_visitor_token(
         tenant_id=tenant.id,
         visitor_id=visitor_id,

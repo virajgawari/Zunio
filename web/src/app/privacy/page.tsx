@@ -67,11 +67,12 @@ export default function PrivacyPage() {
 
       <TrustSection heading="Service providers we share data with">
         <p>
-          Only as needed to run the service: cloud database hosting (Neon), AI language-model APIs
-          (such as Google Gemini) that generate replies, Meta (for WhatsApp messages when
-          connected), a transactional email delivery provider (for owner notifications), and payment
-          processors (Razorpay or Dodo Payments for subscriptions). Some providers may process data
-          outside India under appropriate contractual and security safeguards.
+          Only as needed to run the service: cloud database hosting (Neon PostgreSQL), AI
+          language-model APIs (Google Gemini, Groq, and OpenRouter) that generate replies, Meta (for
+          WhatsApp messages when connected), transactional email delivery (Resend, for owner
+          notifications and password resets), and payment processors (Razorpay or Dodo Payments for
+          subscriptions). Some providers may process data outside India under appropriate
+          contractual and security safeguards.
         </p>
       </TrustSection>
 
@@ -87,9 +88,9 @@ export default function PrivacyPage() {
       <TrustSection heading="Your rights">
         <p>
           You can ask to access, correct or delete your personal data, or withdraw consent, as
-          provided under India&apos;s Digital Personal Data Protection Act, 2023. If you are a
-          customer of a business using {SITE.productName}, you can also contact that business
-          directly.
+          provided under India&apos;s Digital Personal Data Protection Act, 2023. Data deletion
+          requests sent to our support email are fulfilled within 7 days. If you are a customer of a
+          business using {SITE.productName}, you can also contact that business directly.
         </p>
       </TrustSection>
 

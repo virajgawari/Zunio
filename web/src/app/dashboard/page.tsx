@@ -126,6 +126,7 @@ function DashboardContent() {
   const [overview, setOverview] = useState<DashboardOverview | null>(null);
   const [leads, setLeads] = useState<LeadLogItem[]>([]);
   const [stateFilter, setStateFilter] = useState<LeadState | "ALL">("ALL");
+  const [showTestChats, setShowTestChats] = useState<boolean>(false);
   const [selectedLead, setSelectedLead] = useState<LeadLogItem | null>(null);
   const [messages, setMessages] = useState<LeadMessageItem[]>([]);
   const [messagesLoading, setMessagesLoading] = useState(false);
@@ -181,7 +182,12 @@ function DashboardContent() {
   }, [loadTenants]);
 
   const loadTenantData = useCallback(
-    async (tenantId: string, filter: LeadState | "ALL", showFullLoader = true) => {
+    async (
+      tenantId: string,
+      filter: LeadState | "ALL",
+      showFullLoader = true,
+      includeTest = showTestChats
+    ) => {
       if (!tenantId) return;
       if (showFullLoader) setLoading(true);
       else setFilterLoading(true);
@@ -189,7 +195,7 @@ function DashboardContent() {
       try {
         const [ov, leadList] = await Promise.all([
           api.getDashboardOverview(tenantId),
-          api.listLeads(tenantId, filter),
+          api.listLeads(tenantId, filter, includeTest),
         ]);
         setOverview(ov);
         setLeads(leadList);
@@ -205,16 +211,16 @@ function DashboardContent() {
         setFilterLoading(false);
       }
     },
-    []
+    [showTestChats]
   );
 
   useEffect(() => {
     if (selectedTenantId) {
       setMobileShowThread(false);
-      void loadTenantData(selectedTenantId, stateFilter, leads.length === 0);
+      void loadTenantData(selectedTenantId, stateFilter, leads.length === 0, showTestChats);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedTenantId, stateFilter, loadTenantData]);
+  }, [selectedTenantId, stateFilter, showTestChats, loadTenantData]);
 
   useEffect(() => {
     if (messagesListRef.current) {
@@ -253,7 +259,7 @@ function DashboardContent() {
       try {
         const [ov, leadList] = await Promise.all([
           api.getDashboardOverview(selectedTenantId),
-          api.listLeads(selectedTenantId, stateFilter),
+          api.listLeads(selectedTenantId, stateFilter, showTestChats),
         ]);
         setOverview(ov);
         setLeads(leadList);
@@ -701,12 +707,23 @@ function DashboardContent() {
                 );
               })}
             </div>
-            <Link
-              href={`/onboarding?tenant=${overview.tenant.id}`}
-              className="text-xs font-semibold text-[#1B4332] hover:underline"
-            >
-              + Edit Knowledge &amp; Hours
-            </Link>
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[#575049]">
+                <input
+                  type="checkbox"
+                  checked={showTestChats}
+                  onChange={(e) => setShowTestChats(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-[#E2D9CE] accent-[#1B4332]"
+                />
+                <span>Show test chats</span>
+              </label>
+              <Link
+                href={`/onboarding?tenant=${overview.tenant.id}`}
+                className="text-xs font-semibold text-[#1B4332] hover:underline"
+              >
+                + Edit Knowledge &amp; Hours
+              </Link>
+            </div>
           </div>
 
           {/* Warm Minimal 2-Column Inbox Workspace */}

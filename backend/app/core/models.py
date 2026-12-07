@@ -130,6 +130,14 @@ class Tenant(Base):
     latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
 
+    # Fallback contact person & non-stopping chat when AI lacks context
+    escalation_contact_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    escalation_contact_phone: Mapped[str | None] = mapped_column(Text, nullable=True)
+    escalation_contact_email: Mapped[str | None] = mapped_column(Text, nullable=True)
+    continue_chat_on_no_context: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+
     # Business Configuration
     working_hours: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     automation_mode: Mapped[AutomationMode] = mapped_column(
@@ -280,6 +288,9 @@ class Lead(Base):
     escalation_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     offtopic_count: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
+    )
+    is_test: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()

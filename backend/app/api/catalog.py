@@ -13,11 +13,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.onboarding import _get_tenant_or_404, get_embed_fn
+from app.api.onboarding import _enforce_tenant_action_rate, _get_tenant_or_404, get_embed_fn
 from app.core.auth import AuthClaims, require_tenant_owner
 from app.core.db import get_db
-from app.core.models import CrawlJob, CrawlPage, Product
-from app.services.billing import crawl_page_limit_for, next_tier_info
+from app.core.models import CrawlJob, CrawlPage, Product, Tenant
+from app.core.state_machine import BillingInactiveError, assert_billing_active
+from app.services.billing import crawl_page_limit_for, is_unpaid_trial, next_tier_info
 from app.services.business_profile import products_on
 from app.services.crawler import exclude_page, run_crawl_for_job, start_crawl, validate_root
 from app.services.ingestion import EmbedFn
@@ -81,6 +82,7 @@ class CrawlJobItem(BaseModel):
 
 class CrawlStatusResponse(BaseModel):
     page_limit: int
+    is_trial_preview: bool = False
     plan_tier: str = "starter"
     next_tier: str | None = None
     next_tier_label: str | None = None
@@ -115,7 +117,7 @@ class ProductListResponse(BaseModel):
 
 
 class ProductCsvRequest(BaseModel):
-    csv_base64: str = Field(min_length=1)
+    csv_base64: str = Field(min_length=1, max_length=1_400_000)
 
 
 class ProductCsvResponse(BaseModel):
@@ -185,6 +187,16 @@ async def start_website_crawl(
     _auth: AuthClaims | None = Depends(require_tenant_owner),
 ) -> CrawlStatusResponse:
     tenant = await _get_tenant_or_404(db, tenant_id)
+    if tenant.is_suspended:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail="Account is suspended; website scan is disabled.",
+        )
+    try:
+        assert_billing_active(tenant)
+    except BillingInactiveError as exc:
+        raise HTTPException(status.HTTP_402_PAYMENT_REQUIRED, detail=str(exc)) from exc
+
     if not payload.permission_confirmed:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
@@ -198,23 +210,61 @@ async def start_website_crawl(
     except (UnsafeUrlError, ValueError) as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=f"Unsafe or invalid URL: {exc}") from exc
 
+    now = datetime.now(timezone.utc)
     recent = (
         await db.execute(
             select(CrawlJob.id).where(
                 CrawlJob.tenant_id == tenant_id,
                 CrawlJob.status == "running",
-                CrawlJob.started_at > datetime.now(timezone.utc) - RECENT_JOB_WINDOW,
+                CrawlJob.started_at > now - RECENT_JOB_WINDOW,
             )
         )
     ).first()
     if recent is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="A website scan is already running.")
 
+    daily_scans = int(
+        (
+            await db.execute(
+                select(func.count())
+                .select_from(CrawlJob)
+                .where(
+                    CrawlJob.tenant_id == tenant_id,
+                    CrawlJob.started_at >= now - timedelta(hours=24),
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
+    if daily_scans >= 2:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Website scan limit reached (max 2 scans per 24 hours). Please try again tomorrow.",
+        )
+
+    if is_unpaid_trial(tenant):
+        total_trial_scans = int(
+            (
+                await db.execute(
+                    select(func.count())
+                    .select_from(CrawlJob)
+                    .where(CrawlJob.tenant_id == tenant_id)
+                )
+            ).scalar_one()
+            or 0
+        )
+        if total_trial_scans >= 2:
+            raise HTTPException(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Trial preview scan limit reached (max 2 scans during trial). Activate a plan for full site sync.",
+            )
+
     tenant.website_url = root
     job = await start_crawl(db, tenant, root)
     background.add_task(runner, job.id)
     return CrawlStatusResponse(
         page_limit=job.page_limit,
+        is_trial_preview=is_unpaid_trial(tenant),
         products_enabled=products_on(tenant),
         **next_tier_info(tenant),
         job=_job_item(job),
@@ -267,6 +317,7 @@ async def get_website_crawl(
     )
     return CrawlStatusResponse(
         page_limit=crawl_page_limit_for(tenant),
+        is_trial_preview=is_unpaid_trial(tenant),
         products_read=products_read,
         products_enabled=products_on(tenant),
         **next_tier_info(tenant),
@@ -287,6 +338,18 @@ async def get_website_crawl(
     )
 
 
+def _require_active_billing_and_unsuspended(tenant: Tenant) -> None:
+    if tenant.is_suspended:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail="Account is suspended.",
+        )
+    try:
+        assert_billing_active(tenant)
+    except BillingInactiveError as exc:
+        raise HTTPException(status.HTTP_402_PAYMENT_REQUIRED, detail=str(exc)) from exc
+
+
 @router.patch("/tenants/{tenant_id}/website/pages/{page_id}", response_model=CrawlPageItem)
 async def set_crawl_page_excluded(
     tenant_id: uuid.UUID,
@@ -297,7 +360,10 @@ async def set_crawl_page_excluded(
     runner: CrawlRunner = Depends(get_crawl_runner),
     _auth: AuthClaims | None = Depends(require_tenant_owner),
 ) -> CrawlPageItem:
-    await _get_tenant_or_404(db, tenant_id)
+    tenant = await _get_tenant_or_404(db, tenant_id)
+    if not payload.excluded:
+        _require_active_billing_and_unsuspended(tenant)
+        _enforce_tenant_action_rate(tenant.id, "crawl-page-reinclude", limit=30)
     page = await exclude_page(db, tenant_id, page_id, payload.excluded)
     if page is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Page not found.")
@@ -358,7 +424,9 @@ async def upload_products_csv(
     embed_fn: EmbedFn | None = Depends(get_embed_fn),
     _auth: AuthClaims | None = Depends(require_tenant_owner),
 ) -> ProductCsvResponse:
-    await _get_tenant_or_404(db, tenant_id)
+    tenant = await _get_tenant_or_404(db, tenant_id)
+    _require_active_billing_and_unsuspended(tenant)
+    _enforce_tenant_action_rate(tenant.id, "products-csv", limit=10)
     try:
         data = decode_csv_b64(payload.csv_base64)
     except Exception as exc:  # noqa: BLE001
@@ -390,7 +458,9 @@ async def update_product(
     embed_fn: EmbedFn | None = Depends(get_embed_fn),
     _auth: AuthClaims | None = Depends(require_tenant_owner),
 ) -> ProductItem:
-    await _get_tenant_or_404(db, tenant_id)
+    tenant = await _get_tenant_or_404(db, tenant_id)
+    _require_active_billing_and_unsuspended(tenant)
+    _enforce_tenant_action_rate(tenant.id, "products-patch", limit=60)
     p = await _get_product_or_404(db, tenant_id, product_id)
     sent = payload.model_fields_set
     reembed = False

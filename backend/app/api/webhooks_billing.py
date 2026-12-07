@@ -48,26 +48,51 @@ async def get_billing_plans() -> dict[str, Any]:
     return {"plans": PLAN_CATALOG}
 
 
+_TIER_RANK: dict[str, int] = {"starter": 0, "growth": 1, "business": 2}
+
+
 @router.post("/api/billing/tenants/{tenant_id}/select-plan", response_model=SelectPlanResponse)
 async def select_tenant_plan(
     tenant_id: uuid.UUID,
     payload: SelectPlanRequest,
     db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    _claims: AuthClaims | None = Depends(require_tenant_owner),
 ) -> SelectPlanResponse:
     res = await db.execute(select(Tenant).where(Tenant.id == tenant_id))
     tenant = res.scalar_one_or_none()
     if tenant is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found.")
 
+    if tenant.plan_status in {PlanStatus.EXPIRED, PlanStatus.CANCELLED, PlanStatus.PAST_DUE}:
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail="Your trial or subscription is inactive. Complete payment or contact support to reactivate.",
+        )
+
+    requested_tier = normalize_tier(payload.plan_tier)
+    current_tier = normalize_tier(tenant.plan_tier)
+    is_admin = _claims is not None and _claims.role == "admin"
+
+    if is_admin or requested_tier == "starter":
+        tenant.plan_tier = requested_tier
+    elif (
+        tenant.plan_status == PlanStatus.ACTIVE
+        and _TIER_RANK.get(requested_tier, 0) <= _TIER_RANK.get(current_tier, 0)
+    ):
+        tenant.plan_tier = requested_tier
+
     tenant.billing_provider = payload.provider
-    tenant.plan_tier = normalize_tier(payload.plan_tier)
-    if tenant.plan_status != PlanStatus.ACTIVE:
-        tenant.plan_status = PlanStatus.TRIAL
+    if tenant.plan_status == PlanStatus.TRIAL and tenant.trial_ends_at is None:
         tenant.trial_ends_at = datetime.now(UTC) + timedelta(days=7)
 
     await db.commit()
 
-    hint = price_hint(payload.provider)
+    hint = price_hint(
+        payload.provider,
+        billing_live=settings.billing_live,
+        requested_tier=requested_tier,
+    )
     return SelectPlanResponse(
         tenant_id=tenant.id,
         billing_provider=tenant.billing_provider,

@@ -4,17 +4,18 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.schemas import ChatAttachment
 from app.services.attachments import parse_attachments
 from app.agents.schemas import ChatTurn
+from app.core.auth import AuthClaims, require_tenant_owner
 from app.core.config import Settings, get_settings
 from app.core.db import get_db
 from app.core.models import (
@@ -26,6 +27,7 @@ from app.core.models import (
     LeadState,
     Message,
     MessageDirection,
+    PlanStatus,
     Tenant,
 )
 from app.core.orchestrator import OrchestratorResult, process_inbound_message
@@ -33,6 +35,9 @@ from app.core.rate_limit import SlidingWindowRateLimiter, enforce_chat_guardrail
 from app.core.state_machine import BillingInactiveError
 
 router = APIRouter(prefix="/api/chat", tags=["web-chat"])
+
+TEST_CHAT_TRIAL_LIMIT = 30
+TEST_CHAT_PAID_DAILY_LIMIT = 20
 
 OrchestratorCallable = Callable[..., Awaitable[OrchestratorResult]]
 
@@ -107,6 +112,8 @@ class WebChatMessageResponse(BaseModel):
     appointment: WebChatAppointmentSummary | None = None
     cited_sources: list[ChatCitationItem] = Field(default_factory=list)
     messages: list[WebChatMessageItem] = Field(default_factory=list)
+    test_messages_used: int = 0
+    test_messages_limit: int = TEST_CHAT_TRIAL_LIMIT
 
 
 class WebChatHistoryResponse(BaseModel):
@@ -123,11 +130,34 @@ class WebChatHistoryResponse(BaseModel):
     appointment: WebChatAppointmentSummary | None = None
     cited_sources: list[ChatCitationItem] = Field(default_factory=list)
     messages: list[WebChatMessageItem] = Field(default_factory=list)
+    test_messages_used: int = 0
+    test_messages_limit: int = TEST_CHAT_TRIAL_LIMIT
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+async def _test_chat_usage(db: AsyncSession, tenant: Tenant) -> tuple[int, int]:
+    """Return `(used_inbound_messages, limit)` for owner Test Chat."""
+    stmt = (
+        select(func.count(Message.id))
+        .join(Lead, Message.lead_id == Lead.id)
+        .where(
+            Message.tenant_id == tenant.id,
+            Lead.is_test.is_(True),
+            Message.direction == MessageDirection.INBOUND,
+        )
+    )
+    if tenant.plan_status == PlanStatus.TRIAL:
+        limit = TEST_CHAT_TRIAL_LIMIT
+    else:
+        limit = TEST_CHAT_PAID_DAILY_LIMIT
+        day_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        stmt = stmt.where(Message.created_at >= day_start)
+    used = int((await db.execute(stmt)).scalar_one() or 0)
+    return used, limit
 
 
 async def _get_tenant_or_404(db: AsyncSession, tenant_id: uuid.UUID) -> Tenant:
@@ -264,6 +294,7 @@ async def get_web_chat_history(
     tenant_id: uuid.UUID,
     customer_phone: str = Query(..., min_length=3, max_length=64),
     db: AsyncSession = Depends(get_db),
+    _auth: AuthClaims | None = Depends(require_tenant_owner),
 ) -> WebChatHistoryResponse:
     """Return existing conversation messages and lead state for a website visitor."""
     tenant = await _get_tenant_or_404(db, tenant_id)
@@ -276,11 +307,14 @@ async def get_web_chat_history(
         )
     )
     lead = lead_res.scalar_one_or_none()
+    used_test, limit_test = await _test_chat_usage(db, tenant)
     if lead is None:
         return WebChatHistoryResponse(
             tenant_id=tenant.id,
             customer_phone=normalized_phone,
             automation_mode=tenant.automation_mode,
+            test_messages_used=used_test,
+            test_messages_limit=limit_test,
         )
 
     messages = await _list_lead_messages(db, tenant_id=tenant.id, lead_id=lead.id)
@@ -298,7 +332,36 @@ async def get_web_chat_history(
         proposed_slots=_serialize_slots(lead.proposed_slots),
         appointment=appt,
         messages=messages,
+        test_messages_used=used_test,
+        test_messages_limit=limit_test,
     )
+
+
+@router.delete("/{tenant_id}/history")
+async def reset_web_chat_history(
+    tenant_id: uuid.UUID,
+    customer_phone: str = Query(..., min_length=3, max_length=64),
+    db: AsyncSession = Depends(get_db),
+    _auth: AuthClaims | None = Depends(require_tenant_owner),
+) -> dict[str, Any]:
+    """Archive a test chat thread so the owner can re-test cleanly without resetting usage counters."""
+    tenant = await _get_tenant_or_404(db, tenant_id)
+    normalized_phone = customer_phone.strip()
+    lead_res = await db.execute(
+        select(Lead).where(
+            Lead.tenant_id == tenant.id,
+            Lead.customer_phone == normalized_phone,
+            Lead.is_test.is_(True),
+        )
+    )
+    lead = lead_res.scalar_one_or_none()
+    if lead is not None:
+        # Soft-archive instead of deleting so test Message rows remain for quota & token metering.
+        lead.customer_phone = f"archived_test:{lead.id}"
+        lead.state = LeadState.NEW
+        lead.proposed_slots = []
+        await db.commit()
+    return {"status": "reset", "deleted": lead is not None}
 
 
 @router.post("/{tenant_id}/messages", response_model=WebChatMessageResponse)
@@ -310,6 +373,7 @@ async def send_web_chat_message(
     settings: Settings = Depends(get_settings),
     limiter: SlidingWindowRateLimiter = Depends(get_rate_limiter),
     orchestrator_fn: OrchestratorCallable = Depends(get_orchestrator_fn),
+    _auth: AuthClaims | None = Depends(require_tenant_owner),
 ) -> WebChatMessageResponse:
     """Process an inbound website chat message through the deterministic multi-agent pipeline."""
     tenant = await _get_tenant_or_404(db, tenant_id)
@@ -320,6 +384,15 @@ async def send_web_chat_message(
         settings=settings,
         limiter=limiter,
     )
+    used_test, limit_test = await _test_chat_usage(db, tenant)
+    if used_test >= limit_test:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=(
+                f"Test chat limit reached ({used_test}/{limit_test} messages). "
+                "Share your live customer link or upgrade to continue."
+            ),
+        )
     normalized_phone = payload.customer_phone.strip()
     cleaned_name = payload.customer_name.strip() if payload.customer_name else None
     text_body = payload.message.strip()
@@ -345,11 +418,18 @@ async def send_web_chat_message(
             preferred_language="en",
             state=LeadState.NEW,
             proposed_slots=[],
+            is_test=True,
         )
         db.add(lead)
         await db.flush()
-    elif cleaned_name and not lead.customer_name:
-        lead.customer_name = cleaned_name
+    else:
+        if not lead.is_test:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This phone number belongs to a live customer conversation. Use a test phone number in Test Chat.",
+            )
+        if cleaned_name and not lead.customer_name:
+            lead.customer_name = cleaned_name
 
     history = await _load_recent_history(db, tenant_id=tenant.id, lead_id=lead.id)
 
@@ -406,4 +486,6 @@ async def send_web_chat_message(
         appointment=appt,
         cited_sources=latest_citations,
         messages=messages,
+        test_messages_used=used_test + 1,
+        test_messages_limit=limit_test,
     )

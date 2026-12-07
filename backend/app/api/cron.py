@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
@@ -28,7 +29,9 @@ from app.core.models import (
     PlanStatus,
     Tenant,
 )
+from app.core.rate_limit import check_monthly_token_cap
 from app.core.security import decrypt_token
+from app.core.state_machine import BillingInactiveError, assert_billing_active
 from app.services.business_profile import booking_on
 from app.services.crawler import run_crawl_batch
 from app.services.llm_client import MultiProviderLLMClient, get_llm_client
@@ -57,7 +60,7 @@ def _verify_cron_secret(
     settings: Settings = Depends(get_settings),
 ) -> None:
     expected = (settings.cron_secret or "").strip()
-    if not expected or x_cron_secret != expected:
+    if not expected or x_cron_secret is None or not hmac.compare_digest(x_cron_secret, expected):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid X-Cron-Secret header.",
@@ -79,6 +82,8 @@ async def run_chaser_batch(
         .where(
             Lead.state.in_(list(CHASABLE_STATES)),
             Lead.chaser_step < 3,
+            Lead.is_test.is_(False),
+            Tenant.is_suspended.is_(False),
             Tenant.plan_status.in_([PlanStatus.TRIAL, PlanStatus.ACTIVE]),
         )
     )
@@ -89,6 +94,18 @@ async def run_chaser_batch(
     cold_count = 0
 
     for lead, tenant in rows:
+        if getattr(tenant, "is_suspended", False):
+            skipped_count += 1
+            continue
+        try:
+            assert_billing_active(tenant, now_utc=now)
+        except BillingInactiveError:
+            skipped_count += 1
+            continue
+        within_cap, _, _ = await check_monthly_token_cap(db, tenant=tenant)
+        if not within_cap:
+            skipped_count += 1
+            continue
         next_step = evaluate_chaser_eligibility(tenant, lead, now_utc=now)
         if next_step is None:
             skipped_count += 1
@@ -171,6 +188,26 @@ async def run_chaser_batch(
     }
 
 
+async def expire_overdue_trials(
+    db: AsyncSession,
+    *,
+    now_utc: datetime | None = None,
+) -> int:
+    """Flip TRIAL tenants whose trial_ends_at has passed to EXPIRED."""
+    now = now_utc or datetime.now(timezone.utc)
+    stmt = select(Tenant).where(
+        Tenant.plan_status == PlanStatus.TRIAL,
+        Tenant.trial_ends_at.is_not(None),
+        Tenant.trial_ends_at < now,
+    )
+    overdue = list((await db.execute(stmt)).scalars().all())
+    for tenant in overdue:
+        tenant.plan_status = PlanStatus.EXPIRED
+    if overdue:
+        await db.commit()
+    return len(overdue)
+
+
 @router.post("/reminders", dependencies=[Depends(_verify_cron_secret)])
 async def trigger_reminders_cron(
     db: AsyncSession = Depends(get_db),
@@ -188,7 +225,19 @@ async def trigger_owner_reports_cron(
     wa_client: WhatsAppCloudClient = Depends(get_cron_whatsapp_client),
 ) -> dict[str, Any]:
     """Pro-plan daily digest (9 PM local) and weekly ROI report (Mon 9 AM local). Run every 15 min."""
-    return await run_owner_reports_batch(db, settings=settings, wa_client=wa_client)
+    expired = await expire_overdue_trials(db)
+    result = await run_owner_reports_batch(db, settings=settings, wa_client=wa_client)
+    result["trials_expired"] = expired
+    return result
+
+
+@router.post("/expire-trials", dependencies=[Depends(_verify_cron_secret)])
+async def trigger_expire_trials_cron(
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Mark overdue trial accounts as EXPIRED."""
+    expired = await expire_overdue_trials(db)
+    return {"status": "ok", "trials_expired": expired}
 
 
 @router.post("/run-chaser", dependencies=[Depends(_verify_cron_secret)])

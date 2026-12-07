@@ -78,6 +78,8 @@ class _FakeCronDB:
         sql = str(stmt)
         if "count(" in sql.lower():
             return _FakeResult([self.used])
+        if "usage_logs" in sql.lower() or "sum(" in sql.lower():
+            return _FakeResult([0])
         if "FROM messages" in sql:
             return _FakeResult(["We have 10 AM and 11 AM available tomorrow."])
         return _FakeResult(self.pairs)

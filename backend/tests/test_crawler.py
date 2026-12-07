@@ -117,19 +117,26 @@ def test_rank_links_drops_listings_when_products_plentiful() -> None:
 def test_crawl_start_request_requires_permission() -> None:
     import asyncio
     import uuid
+    from types import SimpleNamespace
     from unittest.mock import AsyncMock, MagicMock
 
     import pytest
     from fastapi import BackgroundTasks, HTTPException
 
     from app.api.catalog import CrawlStartRequest, start_website_crawl
+    from app.core.models import PlanStatus
 
     req = CrawlStartRequest(url="https://shop.com")
     assert req.permission_confirmed is False
 
     mock_db = AsyncMock()
     mock_result = MagicMock()
-    mock_result.scalar_one_or_none.return_value = MagicMock(id=uuid.uuid4())
+    mock_result.scalar_one_or_none.return_value = SimpleNamespace(
+        id=uuid.uuid4(),
+        is_suspended=False,
+        plan_status=PlanStatus.ACTIVE,
+        trial_ends_at=None,
+    )
     mock_db.execute.return_value = mock_result
 
     with pytest.raises(HTTPException) as exc_info:
@@ -191,6 +198,7 @@ def test_get_website_crawl_products_enabled_flag() -> None:
     from unittest.mock import AsyncMock, MagicMock
 
     from app.api.catalog import get_website_crawl
+    from app.core.models import PlanStatus
 
     now = datetime.now(timezone.utc)
 
@@ -199,6 +207,8 @@ def test_get_website_crawl_products_enabled_flag() -> None:
         tenant = SimpleNamespace(
             id=tenant_id,
             plan_tier="starter",
+            plan_status=PlanStatus.ACTIVE,
+            billing_subscription_id="sub_test",
             business_type=business_type,
             products_enabled=products_enabled,
         )

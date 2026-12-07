@@ -156,6 +156,12 @@ export function WebsiteCrawlPanel({
 
   return (
     <div className="space-y-3">
+      {status?.is_trial_preview && (
+        <div className="rounded-xl border border-[#F5D0A9] bg-[#FFF8F1] px-3.5 py-2.5 text-xs text-[#7C3A0B]">
+          <strong>Preview scan:</strong> up to 10 pages during trial. Activate Starter (50 pages),
+          Growth (200 pages), or Business (1,000 pages) to sync your full site.
+        </div>
+      )}
       {job && (
         <motion.div
           initial={reduce ? false : { opacity: 0, y: 8 }}

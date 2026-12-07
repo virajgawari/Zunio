@@ -44,7 +44,12 @@ from app.core.models import (
 )
 from app.core.orchestrator import OrchestratorResult, process_inbound_message
 from app.core.phone import effective_contact_phone, normalize_phone
-from app.core.rate_limit import SlidingWindowRateLimiter, enforce_chat_guardrails, rate_limiter
+from app.core.rate_limit import (
+    SlidingWindowRateLimiter,
+    enforce_chat_guardrails,
+    extract_client_ip,
+    rate_limiter,
+)
 from app.core.state_machine import BillingInactiveError
 from app.services.llm_client import AllProvidersFailedError
 from app.services.notify import (
@@ -317,9 +322,23 @@ async def _get_latest_appointment(
 @router.get("/{slug}", response_model=PublicBusinessProfile)
 async def get_public_business_profile(
     slug: str,
+    request: Request,
     db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    limiter: SlidingWindowRateLimiter = Depends(get_public_rate_limiter),
 ) -> PublicBusinessProfile:
     """Return strictly public-safe business info for `/b/[slug]` and `/embed/[slug]`."""
+    allowed, retry_after = limiter.check(
+        f"pub-profile:{extract_client_ip(request, settings=settings)}",
+        limit=60,
+        window_seconds=60.0,
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many requests. Please wait a moment.",
+            headers={"Retry-After": str(retry_after)},
+        )
     tenant = await _get_tenant_by_slug_or_404(db, slug)
     return PublicBusinessProfile(
         slug=tenant.public_slug or slug.strip().lower(),
@@ -343,13 +362,26 @@ async def get_public_business_profile(
 @router.get("/{slug}/history", response_model=PublicChatHistoryResponse)
 async def get_public_chat_history(
     slug: str,
+    request: Request,
     visitor: VisitorClaims = Depends(require_visitor_session),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
+    limiter: SlidingWindowRateLimiter = Depends(get_public_rate_limiter),
 ) -> PublicChatHistoryResponse:
     """Return conversation history strictly scoped to the signed Visitor Session Token."""
+    allowed, retry_after = limiter.check(
+        f"pub-history:{extract_client_ip(request, settings=settings)}",
+        limit=60,
+        window_seconds=60.0,
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many requests. Please wait a moment.",
+            headers={"Retry-After": str(retry_after)},
+        )
     tenant = await _get_tenant_by_slug_or_404(db, slug)
-    if visitor.tenant_id != tenant.id:
+    if visitor.tenant_id != tenant.id or not visitor.visitor_id.startswith("web_"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Visitor session does not match this business.",
@@ -399,10 +431,22 @@ async def send_public_chat_message(
 ) -> PublicChatMessageResponse:
     """Process a public customer message through the deterministic multi-agent pipeline."""
     tenant = await _get_tenant_by_slug_or_404(db, slug)
-    if visitor.tenant_id != tenant.id:
+    if visitor.tenant_id != tenant.id or not visitor.visitor_id.startswith("web_"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Visitor session does not match this business.",
+        )
+
+    v_allowed, v_retry = limiter.check(
+        f"pub-visitor-hr:{tenant.id}:{visitor.visitor_id}",
+        limit=60,
+        window_seconds=3600.0,
+    )
+    if not v_allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Hourly message limit reached for this chat session.",
+            headers={"Retry-After": str(v_retry)},
         )
 
     await enforce_chat_guardrails(

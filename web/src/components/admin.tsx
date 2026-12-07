@@ -2,10 +2,20 @@
 
 import { useState, type ReactNode } from "react";
 
+export const USD_TO_INR_RATE = 84;
+
 export const usd = (n: number, digits = 2) =>
   new Intl.NumberFormat("en-US", {
     style: "currency",
     currency: "USD",
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(n);
+
+export const inr = (n: number, digits = 2) =>
+  new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   }).format(n);
@@ -122,9 +132,15 @@ export function BarChart({ data, height = 140 }: { data: { label: string; value:
   return (
     <div className="mt-2">
       <div className="mb-1 flex items-center justify-between text-[11px] text-[#6B645C]">
-        <span>{maxRaw > 0 ? `Peak: ${usd(maxRaw, 4)}` : "All values $0.0000"}</span>
+        <span>
+          {maxRaw > 0
+            ? `Peak: ${usd(maxRaw, 4)} · ${inr(maxRaw * USD_TO_INR_RATE, 2)}`
+            : "All values $0.0000 · ₹0.00"}
+        </span>
         <span aria-live="polite" className="font-mono font-medium text-[#1F1C18]">
-          {active ? `${active.label}: ${usd(active.value, 4)}` : "Hover or focus a bar for details"}
+          {active
+            ? `${active.label}: ${usd(active.value, 4)} · ${inr(active.value * USD_TO_INR_RATE, 2)}`
+            : "Hover or focus a bar for details"}
         </span>
       </div>
       <div className="flex gap-2">
@@ -138,6 +154,7 @@ export function BarChart({ data, height = 140 }: { data: { label: string; value:
             {data.map((d, i) => {
               const barH = maxRaw > 0 ? Math.max((d.value / max) * (height / 4 - 2), d.value > 0 ? 1.5 : 0.4) : 0.4;
               const isSelected = activeIdx === i;
+              const labelText = `${d.label}: ${usd(d.value, 4)} · ${inr(d.value * USD_TO_INR_RATE, 2)}`;
               return (
                 <rect
                   key={d.label}
@@ -148,14 +165,14 @@ export function BarChart({ data, height = 140 }: { data: { label: string; value:
                   fill={isSelected ? "#1B4332" : "#2D6A4F"}
                   tabIndex={0}
                   role="button"
-                  aria-label={`${d.label}: ${usd(d.value, 4)}`}
+                  aria-label={labelText}
                   onMouseEnter={() => setActiveIdx(i)}
                   onMouseLeave={() => setActiveIdx((prev) => (prev === i ? null : prev))}
                   onFocus={() => setActiveIdx(i)}
                   onClick={() => setActiveIdx(i)}
                   className="cursor-pointer outline-none"
                 >
-                  <title>{`${d.label}: ${usd(d.value, 4)}`}</title>
+                  <title>{labelText}</title>
                 </rect>
               );
             })}
@@ -174,7 +191,8 @@ export function BarChart({ data, height = 140 }: { data: { label: string; value:
         <thead>
           <tr>
             <th scope="col">Period</th>
-            <th scope="col">Cost</th>
+            <th scope="col">Cost (USD)</th>
+            <th scope="col">Cost (INR)</th>
           </tr>
         </thead>
         <tbody>
@@ -182,6 +200,7 @@ export function BarChart({ data, height = 140 }: { data: { label: string; value:
             <tr key={d.label}>
               <td>{d.label}</td>
               <td>{usd(d.value, 4)}</td>
+              <td>{inr(d.value * USD_TO_INR_RATE, 2)}</td>
             </tr>
           ))}
         </tbody>

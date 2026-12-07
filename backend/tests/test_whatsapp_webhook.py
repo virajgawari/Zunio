@@ -73,6 +73,9 @@ class _FakeResult:
     def scalar_one_or_none(self) -> Any:
         return self._items[0] if self._items else None
 
+    def scalar_one(self) -> Any:
+        return self._items[0] if self._items else None
+
     def scalars(self) -> _FakeResult:
         return self
 
@@ -104,6 +107,8 @@ class _InMemoryAsyncDB:
     async def execute(self, stmt: Any) -> _FakeResult:
         sql = str(stmt)
         params = stmt.compile().params
+        if "usage_logs" in sql.lower() or "sum(" in sql.lower():
+            return _FakeResult([0])
         if "FROM tenants" in sql:
             phone_id = next(iter(params.values()), None)
             matches = [self.tenant] if self.tenant.whatsapp_phone_id == phone_id else []
@@ -152,6 +157,7 @@ def _make_tenant(*, mode: AutomationMode = AutomationMode.AUTOPILOT) -> Tenant:
 
 def _test_settings() -> Settings:
     return Settings(
+        whatsapp_enabled=True,
         whatsapp_verify_token="my-verify-token",
         whatsapp_app_secret="super-secret-app-key",
         whatsapp_app_id="123456789",

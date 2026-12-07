@@ -58,7 +58,10 @@ class EmbeddingService:
         if self._client is None:
             if not self.api_key or self.api_key.startswith("your-"):
                 raise RuntimeError("GEMINI_API_KEY is not configured for embeddings.")
-            self._client = genai.Client(api_key=self.api_key)
+            self._client = genai.Client(
+                api_key=self.api_key,
+                http_options=types.HttpOptions(timeout=15_000),
+            )
         return self._client
 
     def _embed_sync(

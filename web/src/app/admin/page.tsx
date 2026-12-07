@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
-import { BarChart, ErrorBox, Stat, errMsg, num, usd } from "@/components/admin";
+import { BarChart, ErrorBox, Stat, errMsg, inr, num, usd } from "@/components/admin";
 import { api, type AdminCostRow, type AdminHealth, type AdminTenantSummary } from "@/lib/api";
 
 export default function AdminOverview() {
@@ -32,7 +32,10 @@ export default function AdminOverview() {
   if (!tenants || !health) return <p role="status" className="text-sm text-[#6B645C]">Loading…</p>;
 
   const mrr = tenants.reduce((a, t) => a + t.mrr_usd, 0);
+  const mrrInr = tenants.reduce((a, t) => a + t.mrr_inr, 0);
   const cost = tenants.reduce((a, t) => a + t.month_cost_usd, 0);
+  const costInr = tenants.reduce((a, t) => a + t.month_cost_inr, 0);
+  const marginInr = mrrInr - costInr;
   const alerts =
     health.near_token_cap.length +
     health.past_due.length +
@@ -45,9 +48,9 @@ export default function AdminOverview() {
     <div className="space-y-6">
       <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
         <Stat label="Businesses" value={tenants.length} sub={`${tenants.filter((t) => t.is_suspended).length} suspended`} />
-        <Stat label="MRR (est.)" value={usd(mrr)} sub="active monthly plans" tone="good" />
-        <Stat label="AI cost this month" value={usd(cost)} sub="estimated from provider prices" />
-        <Stat label="Margin" value={usd(mrr - cost)} sub="MRR minus AI cost (MTD)" tone={mrr - cost < 0 ? "bad" : "good"} />
+        <Stat label="MRR (est.)" value={usd(mrr)} sub={`${inr(mrrInr)} · active monthly plans`} tone="good" />
+        <Stat label="AI cost this month" value={usd(cost, 4)} sub={`${inr(costInr, 2)} · combined provider cost`} />
+        <Stat label="Margin" value={usd(mrr - cost)} sub={`${inr(marginInr)} · MRR minus AI cost (MTD)`} tone={mrr - cost < 0 ? "bad" : "good"} />
       </dl>
 
       <section className="rounded-xl border border-[#E6DFD5] bg-white p-4 shadow-2xs">
@@ -78,7 +81,9 @@ export default function AdminOverview() {
               {top.map((t) => (
                 <li key={t.id} className="flex items-center justify-between gap-3 py-1.5">
                   <Link href={`/admin/tenants/${t.id}`} className="min-w-0 truncate hover:underline">{t.business_name}</Link>
-                  <span className="shrink-0 font-mono text-xs">{usd(t.month_cost_usd, 4)}</span>
+                  <span className="shrink-0 font-mono text-xs">
+                    {usd(t.month_cost_usd, 4)} · {inr(t.month_cost_inr, 2)}
+                  </span>
                 </li>
               ))}
             </ul>

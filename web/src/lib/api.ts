@@ -66,6 +66,10 @@ export interface Tenant {
   latitude?: number | null;
   longitude?: number | null;
   crawl_page_limit?: number;
+  escalation_contact_name?: string | null;
+  escalation_contact_phone?: string | null;
+  escalation_contact_email?: string | null;
+  continue_chat_on_no_context?: boolean;
 }
 
 export type BusinessType = "services" | "ecommerce" | "restaurant" | "retail" | "other";
@@ -81,6 +85,10 @@ export interface ChatAttachment {
   address?: string | null;
   latitude?: number | null;
   longitude?: number | null;
+  escalation_contact_name?: string | null;
+  escalation_contact_phone?: string | null;
+  escalation_contact_email?: string | null;
+  continue_chat_on_no_context?: boolean;
 }
 
 export interface StructuredAddress {
@@ -105,6 +113,10 @@ export interface ProfileUpdatePayload {
   address_parts?: StructuredAddress | null;
   latitude?: number | null;
   longitude?: number | null;
+  escalation_contact_name?: string | null;
+  escalation_contact_phone?: string | null;
+  escalation_contact_email?: string | null;
+  continue_chat_on_no_context?: boolean;
 }
 
 export interface GeocodePreviewResponse {
@@ -144,6 +156,7 @@ export interface CrawlJob {
 
 export interface CrawlStatus {
   page_limit: number;
+  is_trial_preview?: boolean;
   plan_tier: string;
   next_tier: string | null;
   next_tier_label: string | null;
@@ -230,6 +243,7 @@ export interface LeadLogItem {
   interested_service: string | null;
   chaser_step: number;
   escalation_reason: string | null;
+  is_test?: boolean;
   message_count: number;
   last_customer_msg_at: string | null;
   last_outbound_msg_at: string | null;
@@ -280,6 +294,8 @@ export interface WebChatMessageResponse {
   appointment: WebChatAppointmentSummary | null;
   cited_sources?: PublicCitationItem[];
   messages: LeadMessageItem[];
+  test_messages_used?: number;
+  test_messages_limit?: number;
 }
 
 export interface WebChatHistoryResponse {
@@ -296,6 +312,8 @@ export interface WebChatHistoryResponse {
   appointment: WebChatAppointmentSummary | null;
   cited_sources?: PublicCitationItem[];
   messages: LeadMessageItem[];
+  test_messages_used?: number;
+  test_messages_limit?: number;
 }
 
 export interface AdminTenantRow {
@@ -445,7 +463,9 @@ export class ApiError extends Error {
 // ---- Founder admin console ----
 export interface AdminCostRow {
   key: string;
+  label?: string | null;
   cost_usd: number;
+  cost_inr: number;
   calls: number;
   failures: number;
   prompt_tokens: number;
@@ -462,8 +482,11 @@ export interface AdminTenantSummary {
   monthly_token_cap: number;
   month_tokens: number;
   month_cost_usd: number;
+  month_cost_inr: number;
   mrr_usd: number;
+  mrr_inr: number;
   margin_usd: number;
+  margin_inr: number;
   last_activity_at: string | null;
   created_at: string | null;
 }
@@ -796,9 +819,12 @@ export const api = {
       }
     ),
 
-  listLeads: (tenantId: string, state?: LeadState | "ALL") => {
-    const query = state && state !== "ALL" ? `?state=${encodeURIComponent(state)}` : "";
-    return request<LeadLogItem[]>(`/api/dashboard/${tenantId}/leads${query}`);
+  listLeads: (tenantId: string, state?: LeadState | "ALL", includeTest = false) => {
+    const params = new URLSearchParams();
+    if (state && state !== "ALL") params.set("state", state);
+    if (includeTest) params.set("include_test", "true");
+    const qs = params.toString();
+    return request<LeadLogItem[]>(`/api/dashboard/${tenantId}/leads${qs ? `?${qs}` : ""}`);
   },
 
   listLeadMessages: (tenantId: string, leadId: string) =>
@@ -839,6 +865,12 @@ export const api = {
       `/api/chat/${tenantId}/history?customer_phone=${encodeURIComponent(customerPhone)}`
     ),
 
+  resetChatHistory: (tenantId: string, customerPhone: string) =>
+    request<{ status: string; deleted: boolean }>(
+      `/api/chat/${tenantId}/history?customer_phone=${encodeURIComponent(customerPhone)}`,
+      { method: "DELETE" }
+    ),
+
   sendChatMessage: (
     tenantId: string,
     payload: { customer_phone: string; customer_name?: string; message: string }
@@ -848,8 +880,11 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  adminCosts: (group_by: AdminCostGroup = "day") =>
-    request<AdminCostRow[]>(`/api/admin/costs?group_by=${group_by}`),
+  adminCosts: (group_by: AdminCostGroup = "day", tenantId?: string) => {
+    const qs = new URLSearchParams({ group_by });
+    if (tenantId) qs.set("tenant_id", tenantId);
+    return request<AdminCostRow[]>(`/api/admin/costs?${qs.toString()}`);
+  },
   adminTenants: () => request<AdminTenantSummary[]>("/api/admin/tenants?limit=500"),
   adminTenant: (id: string) => request<AdminTenantDetail>(`/api/admin/tenants/${id}`),
   adminLeads: (id: string) => request<AdminLeadRow[]>(`/api/admin/tenants/${id}/leads`),
@@ -879,10 +914,10 @@ export const api = {
   getPublicBusiness: (slug: string) =>
     request<PublicBusinessProfile>(`/api/public/${encodeURIComponent(slug)}`),
 
-  createPublicVisitorSession: (slug: string, visitorId?: string) =>
+  createPublicVisitorSession: (slug: string, existingToken?: string) =>
     request<PublicVisitorSession>(`/api/public/${encodeURIComponent(slug)}/session`, {
       method: "POST",
-      body: JSON.stringify(visitorId ? { visitor_id: visitorId } : {}),
+      body: JSON.stringify(existingToken ? { visitor_token: existingToken } : {}),
     }),
 
   getPublicChatHistory: (slug: string, visitorToken: string) =>

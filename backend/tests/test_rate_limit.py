@@ -21,7 +21,7 @@ from app.core.models import (
     Tenant,
 )
 from app.core.orchestrator import OrchestratorResult
-from app.core.rate_limit import SlidingWindowRateLimiter
+from app.core.rate_limit import SlidingWindowRateLimiter, _extract_message_tokens
 from app.main import create_app
 
 
@@ -31,6 +31,9 @@ class _FakeResult:
 
     def scalar_one_or_none(self) -> Any:
         return self._items[0] if self._items else None
+
+    def scalar_one(self) -> Any:
+        return self._items[0]
 
     def scalars(self) -> _FakeResult:
         return self
@@ -72,6 +75,12 @@ class _RateLimitDB:
             return _FakeResult([self.tenant])
         if "FROM leads" in sql:
             return _FakeResult(self.leads[:1])
+        if "sum(" in sql.lower() and "FROM messages" in sql:
+            return _FakeResult([sum(_extract_message_tokens(m.token_usage) for m in self.messages)])
+        if "count(" in sql.lower() and "FROM messages" in sql:
+            return _FakeResult(
+                [sum(1 for m in self.messages if m.direction == MessageDirection.INBOUND)]
+            )
         if "FROM messages" in sql:
             return _FakeResult(self.messages)
         return _FakeResult([])

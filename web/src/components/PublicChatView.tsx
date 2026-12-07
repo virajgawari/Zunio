@@ -75,18 +75,18 @@ export function PublicChatView({
       const profile = await api.getPublicBusiness(slug);
       setBusiness(profile);
 
-      const storageKey = `zeroleak_visitor_${slug}`;
-      let savedVisitorId: string | undefined;
+      const storageKey = `zeroleak_visitor_token_${slug}`;
+      let savedToken: string | undefined;
       try {
-        savedVisitorId = window.sessionStorage.getItem(storageKey) ?? undefined;
+        savedToken = window.sessionStorage.getItem(storageKey) ?? undefined;
       } catch {
         // Ignore storage restrictions inside sandboxed iframes
       }
 
-      const session = await api.createPublicVisitorSession(slug, savedVisitorId);
+      const session = await api.createPublicVisitorSession(slug, savedToken);
       setVisitorToken(session.visitor_token);
       try {
-        window.sessionStorage.setItem(storageKey, session.visitor_id);
+        window.sessionStorage.setItem(storageKey, session.visitor_token);
       } catch {
         // Ignore
       }
@@ -585,6 +585,13 @@ export function PublicChatView({
           <p className="mt-1.5 text-center text-[10px] text-[#6B645C]">
             Powered by ZeroLeak · Verified Price &amp; Booking Assistant
           </p>
+          {/clinic|dental|dentist|doctor|medical|health|hospital|physio|derma|ayurveda|homeopath|therap/i.test(
+            business.business_category || "",
+          ) && (
+            <p className="mt-0.5 text-center text-[10px] text-[#7A7268]">
+              AI assistant for prices &amp; appointments only — not medical advice.
+            </p>
+          )}
         </form>
       </div>
     </div>

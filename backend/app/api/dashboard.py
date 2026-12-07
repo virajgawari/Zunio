@@ -80,6 +80,7 @@ class LeadLogItem(BaseModel):
     interested_service: str | None = None
     chaser_step: int
     escalation_reason: str | None = None
+    is_test: bool = False
     message_count: int
     last_customer_msg_at: datetime | None = None
     last_outbound_msg_at: datetime | None = None
@@ -168,11 +169,14 @@ async def get_dashboard_overview(
 ) -> DashboardOverviewResponse:
     tenant = await _get_tenant_or_404(db, tenant_id)
 
-    leads_res = await db.execute(select(Lead).where(Lead.tenant_id == tenant_id))
+    leads_res = await db.execute(
+        select(Lead).where(Lead.tenant_id == tenant_id, Lead.is_test.is_(False))
+    )
     leads = list(leads_res.scalars().all())
+    live_lead_ids = {lead.id for lead in leads}
 
     msg_rows_res = await db.execute(select(Message).where(Message.tenant_id == tenant_id))
-    all_messages = list(msg_rows_res.scalars().all())
+    all_messages = [m for m in msg_rows_res.scalars().all() if m.lead_id in live_lead_ids]
     total_messages = len(all_messages)
 
     chunk_count_res = await db.execute(
@@ -238,6 +242,7 @@ async def update_automation_mode(
 async def list_tenant_leads(
     tenant_id: uuid.UUID,
     state: LeadState | None = Query(default=None),
+    include_test: bool = Query(default=False),
     limit: int = Query(default=50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
     _auth: AuthClaims | None = Depends(require_tenant_owner),
@@ -245,6 +250,8 @@ async def list_tenant_leads(
     await _get_tenant_or_404(db, tenant_id)
 
     stmt = select(Lead).where(Lead.tenant_id == tenant_id)
+    if not include_test:
+        stmt = stmt.where(Lead.is_test.is_(False))
     if state is not None:
         stmt = stmt.where(Lead.state == state)
     stmt = stmt.order_by(Lead.created_at.desc()).limit(limit)
@@ -275,6 +282,7 @@ async def list_tenant_leads(
             interested_service=lead.interested_service,
             chaser_step=lead.chaser_step,
             escalation_reason=lead.escalation_reason,
+            is_test=bool(getattr(lead, "is_test", False)),
             message_count=count_map.get(lead.id, 0),
             last_customer_msg_at=lead.last_customer_msg_at,
             last_outbound_msg_at=lead.last_outbound_msg_at,

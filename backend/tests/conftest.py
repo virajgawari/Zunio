@@ -46,5 +46,12 @@ def _no_quota_query_in_fake_sessions(
     monkeypatch.setattr("app.core.rate_limit.count_ai_replies_this_month", _zero)
 
 
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter() -> None:
+    from app.core.rate_limit import rate_limiter
+
+    rate_limiter.reset()
+
+
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "real_quota: use the real reply-count query")

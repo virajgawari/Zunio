@@ -36,7 +36,12 @@ from app.core.models import (
     Tenant,
     UsageEvent,
 )
-from app.services.billing import estimate_tenant_mrr_usd, normalize_tier
+from app.services.billing import (
+    estimate_tenant_mrr_inr,
+    estimate_tenant_mrr_usd,
+    normalize_tier,
+    usd_to_inr,
+)
 
 router = APIRouter(prefix="/api/admin", tags=["admin-console"])
 
@@ -90,7 +95,9 @@ async def _get_tenant(db: AsyncSession, tenant_id: uuid.UUID) -> Tenant:
 
 class CostRow(BaseModel):
     key: str
+    label: str | None = None
     cost_usd: float
+    cost_inr: float = 0.0
     calls: int
     failures: int
     prompt_tokens: int
@@ -100,6 +107,7 @@ class CostRow(BaseModel):
 @router.get("/costs", response_model=list[CostRow])
 async def get_costs(
     group_by: Literal["day", "provider", "model", "kind", "tenant"] = "day",
+    tenant_id: uuid.UUID | None = None,
     from_: datetime | None = Query(default=None, alias="from"),
     to: datetime | None = None,
     db: AsyncSession = Depends(get_db),
@@ -114,31 +122,60 @@ async def get_costs(
         "tenant": func.coalesce(cast(UsageEvent.tenant_id, Text), "unattributed"),
     }
     key = cols[group_by].label("k")
-    stmt = (
-        select(
-            key,
-            func.coalesce(func.sum(UsageEvent.cost_usd), 0),
-            func.count(),
-            func.count().filter(UsageEvent.success.is_(False)),
-            func.coalesce(func.sum(UsageEvent.prompt_tokens), 0),
-            func.coalesce(func.sum(UsageEvent.completion_tokens), 0),
-        )
-        .where(UsageEvent.created_at >= start, UsageEvent.created_at <= end)
-        .group_by(key)
-        .order_by(key if group_by == "day" else func.sum(UsageEvent.cost_usd).desc())
+    stmt = select(
+        key,
+        func.coalesce(func.sum(UsageEvent.cost_usd), 0),
+        func.count(),
+        func.count().filter(UsageEvent.success.is_(False)),
+        func.coalesce(func.sum(UsageEvent.prompt_tokens), 0),
+        func.coalesce(func.sum(UsageEvent.completion_tokens), 0),
+    ).where(UsageEvent.created_at >= start, UsageEvent.created_at <= end)
+    if tenant_id is not None:
+        stmt = stmt.where(UsageEvent.tenant_id == tenant_id)
+    stmt = stmt.group_by(key).order_by(
+        key if group_by == "day" else func.sum(UsageEvent.cost_usd).desc()
     )
     rows = (await db.execute(stmt)).all()
-    return [
-        CostRow(
-            key=str(r[0]),
-            cost_usd=round(_f(r[1]), 6),
-            calls=int(r[2]),
-            failures=int(r[3]),
-            prompt_tokens=int(r[4]),
-            completion_tokens=int(r[5]),
+
+    tenant_names: dict[str, str] = {}
+    if group_by == "tenant" and rows:
+        valid_uuids: list[uuid.UUID] = []
+        for r in rows:
+            raw_key = str(r[0])
+            if raw_key == "unattributed":
+                continue
+            try:
+                valid_uuids.append(uuid.UUID(raw_key))
+            except ValueError:
+                pass
+        if valid_uuids:
+            name_rows = (
+                await db.execute(
+                    select(Tenant.id, Tenant.business_name).where(Tenant.id.in_(valid_uuids))
+                )
+            ).all()
+            tenant_names = {str(tid): str(name) for tid, name in name_rows}
+
+    out: list[CostRow] = []
+    for r in rows:
+        raw_key = str(r[0])
+        cost_usd_val = round(_f(r[1]), 6)
+        label: str | None = None
+        if group_by == "tenant":
+            label = "Unattributed" if raw_key == "unattributed" else tenant_names.get(raw_key)
+        out.append(
+            CostRow(
+                key=raw_key,
+                label=label,
+                cost_usd=cost_usd_val,
+                cost_inr=usd_to_inr(cost_usd_val, digits=4),
+                calls=int(r[2]),
+                failures=int(r[3]),
+                prompt_tokens=int(r[4]),
+                completion_tokens=int(r[5]),
+            )
         )
-        for r in rows
-    ]
+    return out
 
 
 # ---------------------------------------------------------------- tenants
@@ -154,8 +191,11 @@ class TenantSummary(BaseModel):
     monthly_token_cap: int
     month_tokens: int
     month_cost_usd: float
+    month_cost_inr: float = 0.0
     mrr_usd: float
+    mrr_inr: float = 0.0
     margin_usd: float
+    margin_inr: float = 0.0
     last_activity_at: datetime | None
     created_at: datetime | None
 
@@ -205,7 +245,10 @@ async def list_tenants(
 
     out: list[TenantSummary] = []
     for tenant, cost, tokens, last in rows:
+        cost_usd_val = _f(cost)
+        cost_inr_val = usd_to_inr(cost_usd_val, digits=4)
         mrr = estimate_tenant_mrr_usd(tenant)
+        mrr_inr_val = estimate_tenant_mrr_inr(tenant)
         out.append(
             TenantSummary(
                 id=tenant.id,
@@ -216,9 +259,12 @@ async def list_tenants(
                 is_suspended=bool(tenant.is_suspended),
                 monthly_token_cap=tenant.monthly_token_cap,
                 month_tokens=int(tokens or 0),
-                month_cost_usd=round(_f(cost), 4),
+                month_cost_usd=round(cost_usd_val, 4),
+                month_cost_inr=cost_inr_val,
                 mrr_usd=mrr,
-                margin_usd=round(mrr - _f(cost), 4),
+                mrr_inr=mrr_inr_val,
+                margin_usd=round(mrr - cost_usd_val, 4),
+                margin_inr=round(mrr_inr_val - cost_inr_val, 2),
                 last_activity_at=last,
                 created_at=tenant.created_at,
             )
@@ -272,7 +318,10 @@ async def get_tenant_detail(
     last = (
         await db.execute(select(func.max(Message.created_at)).where(Message.tenant_id == tenant_id))
     ).scalar_one()
+    cost_usd_val = _f(cost)
+    cost_inr_val = usd_to_inr(cost_usd_val, digits=4)
     mrr = estimate_tenant_mrr_usd(tenant)
+    mrr_inr_val = estimate_tenant_mrr_inr(tenant)
     cap = tenant.monthly_token_cap or 0
     return TenantDetail(
         id=tenant.id,
@@ -283,9 +332,12 @@ async def get_tenant_detail(
         is_suspended=bool(tenant.is_suspended),
         monthly_token_cap=cap,
         month_tokens=int(tokens),
-        month_cost_usd=round(_f(cost), 4),
+        month_cost_usd=round(cost_usd_val, 4),
+        month_cost_inr=cost_inr_val,
         mrr_usd=mrr,
-        margin_usd=round(mrr - _f(cost), 4),
+        mrr_inr=mrr_inr_val,
+        margin_usd=round(mrr - cost_usd_val, 4),
+        margin_inr=round(mrr_inr_val - cost_inr_val, 2),
         last_activity_at=last,
         created_at=tenant.created_at,
         owner_name=tenant.owner_name,

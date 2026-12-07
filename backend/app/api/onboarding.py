@@ -12,21 +12,25 @@ from urllib.parse import urlencode
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.schemas import ServiceIntakeRule
 from app.core.auth import (
     AuthClaims,
+    create_gcal_oauth_state,
     ensure_unique_slug,
     get_optional_claims,
     require_tenant_owner,
+    verify_gcal_oauth_state,
 )
 from app.core.config import Settings, get_settings
 from app.core.db import get_db
 from app.core.models import AutomationMode, KnowledgeChunk, PlanStatus, Tenant
+from app.core.rate_limit import rate_limiter
 from app.core.security import encrypt_token
-from app.services.billing import GCAL_PRO_MESSAGE, crawl_page_limit_for
+from app.core.state_machine import BillingInactiveError, assert_billing_active
+from app.services.billing import GCAL_PRO_MESSAGE, crawl_page_limit_for, knowledge_chunk_limit_for
 from app.services.business_profile import (
     BUSINESS_TYPES,
     apply_type_defaults,
@@ -53,6 +57,8 @@ GOOGLE_CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar"
 ALLOWED_UPLOAD_MIMES = frozenset(
     {"application/pdf", "image/png", "image/jpeg", "image/jpg", "image/webp"}
 )
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB
+UPLOAD_RATE_LIMIT_PER_HOUR = 10
 
 GCalCodeExchangeFn = Callable[[str, Settings], Awaitable[dict[str, Any]]]
 GeocodeFn = Callable[[str], Awaitable[tuple[float, float] | None]]
@@ -156,6 +162,10 @@ class TenantResponse(BaseModel):
     latitude: float | None = None
     longitude: float | None = None
     crawl_page_limit: int = 50
+    escalation_contact_name: str | None = None
+    escalation_contact_phone: str | None = None
+    escalation_contact_email: str | None = None
+    continue_chat_on_no_context: bool = True
 
 
 class StructuredAddress(BaseModel):
@@ -212,6 +222,10 @@ class ProfileUpdateRequest(BaseModel):
     address_parts: StructuredAddress | None = None
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)
+    escalation_contact_name: str | None = Field(default=None, max_length=120)
+    escalation_contact_phone: str | None = Field(default=None, max_length=32)
+    escalation_contact_email: str | None = Field(default=None, max_length=255)
+    continue_chat_on_no_context: bool | None = None
 
 
 class ProfileUpdateResponse(BaseModel):
@@ -261,11 +275,11 @@ TenantResponse.model_rebuild()
 
 class KnowledgeTextRequest(BaseModel):
     source_label: str = Field(default="Manual Rate Card", min_length=1, max_length=160)
-    content: str = Field(min_length=5)
+    content: str = Field(min_length=5, max_length=50_000)
 
 
 class KnowledgeChunkUpdateRequest(BaseModel):
-    content: str = Field(min_length=5)
+    content: str = Field(min_length=5, max_length=4_000)
     source_label: str | None = Field(default=None, max_length=160)
 
 
@@ -284,7 +298,7 @@ class KnowledgeUrlRequest(BaseModel):
 class KnowledgeUploadRequest(BaseModel):
     filename: str = Field(min_length=1, max_length=255)
     mime_type: str
-    content_base64: str = Field(min_length=4)
+    content_base64: str = Field(min_length=4, max_length=7_000_000)
 
 
 class KnowledgeIngestResponse(BaseModel):
@@ -383,7 +397,9 @@ def serialize_tenant(tenant: Tenant) -> TenantResponse:
         owner_whatsapp_phone=tenant.owner_whatsapp_phone,
         public_slug=tenant.public_slug,
         role=tenant.role or "vendor",
-        monthly_token_cap=int(tenant.monthly_token_cap or 500000),
+        monthly_token_cap=(
+            500000 if tenant.monthly_token_cap is None else int(tenant.monthly_token_cap)
+        ),
         waba_id=tenant.waba_id,
         whatsapp_phone_id=tenant.whatsapp_phone_id,
         whatsapp_display_phone=tenant.whatsapp_display_phone,
@@ -409,6 +425,10 @@ def serialize_tenant(tenant: Tenant) -> TenantResponse:
         latitude=getattr(tenant, "latitude", None),
         longitude=getattr(tenant, "longitude", None),
         crawl_page_limit=crawl_page_limit_for(tenant),
+        escalation_contact_name=getattr(tenant, "escalation_contact_name", None),
+        escalation_contact_phone=getattr(tenant, "escalation_contact_phone", None),
+        escalation_contact_email=getattr(tenant, "escalation_contact_email", None),
+        continue_chat_on_no_context=getattr(tenant, "continue_chat_on_no_context", None) is not False,
     )
 
 
@@ -540,10 +560,20 @@ async def update_tenant_profile(
             apply_type_defaults(tenant, bt)
         else:
             tenant.business_type = bt
-    for field in ("booking_enabled", "products_enabled", "location_enabled"):
+    for field in ("booking_enabled", "products_enabled", "location_enabled", "continue_chat_on_no_context"):
         value = getattr(payload, field)
         if field in sent and value is not None:
             setattr(tenant, field, value)
+
+    for contact_field in (
+        "escalation_contact_name",
+        "escalation_contact_phone",
+        "escalation_contact_email",
+    ):
+        if contact_field in sent:
+            raw_val = getattr(payload, contact_field)
+            cleaned = (raw_val or "").strip() or None
+            setattr(tenant, contact_field, cleaned)
 
     if "website_url" in sent:
         raw = (payload.website_url or "").strip()
@@ -729,6 +759,64 @@ async def update_tenant_services(
     return ServicesResponse(tenant_id=tenant.id, services=sanitized, capacity=tenant_capacity(tenant))
 
 
+async def _enforce_knowledge_guardrails(
+    db: AsyncSession,
+    tenant: Tenant,
+    *,
+    check_chunk_cap: bool = True,
+) -> None:
+    if tenant.is_suspended:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is suspended; knowledge ingestion is disabled.",
+        )
+    try:
+        assert_billing_active(tenant)
+    except BillingInactiveError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail=str(exc),
+        ) from exc
+
+    if not check_chunk_cap:
+        return
+
+    active_chunks = int(
+        (
+            await db.execute(
+                select(func.count())
+                .select_from(KnowledgeChunk)
+                .where(
+                    KnowledgeChunk.tenant_id == tenant.id,
+                    KnowledgeChunk.is_active.is_(True),
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
+    chunk_limit = knowledge_chunk_limit_for(tenant)
+    if active_chunks >= chunk_limit:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=(
+                f"Knowledge limit reached ({active_chunks}/{chunk_limit} entries for your plan). "
+                "Delete unused entries or upgrade your plan."
+            ),
+        )
+
+
+def _enforce_tenant_action_rate(tenant_id: uuid.UUID, action: str, *, limit: int) -> None:
+    allowed, retry_after = rate_limiter.check(
+        f"{action}:{tenant_id}", limit=limit, window_seconds=3600.0
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Rate limit exceeded for this action. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
 @router.post("/tenants/{tenant_id}/knowledge/text", response_model=KnowledgeIngestResponse)
 async def ingest_tenant_text(
     tenant_id: uuid.UUID,
@@ -737,7 +825,9 @@ async def ingest_tenant_text(
     embed_fn: EmbedFn | None = Depends(get_embed_fn),
     _auth: AuthClaims | None = Depends(require_tenant_owner),
 ) -> KnowledgeIngestResponse:
-    await _get_tenant_or_404(db, tenant_id)
+    tenant = await _get_tenant_or_404(db, tenant_id)
+    _enforce_tenant_action_rate(tenant.id, "kb-text", limit=30)
+    await _enforce_knowledge_guardrails(db, tenant)
     rows = await ingest_text(
         db,
         tenant_id=tenant_id,
@@ -763,7 +853,9 @@ async def ingest_tenant_url(
     embed_fn: EmbedFn | None = Depends(get_embed_fn),
     _auth: AuthClaims | None = Depends(require_tenant_owner),
 ) -> KnowledgeIngestResponse:
-    await _get_tenant_or_404(db, tenant_id)
+    tenant = await _get_tenant_or_404(db, tenant_id)
+    _enforce_tenant_action_rate(tenant.id, "kb-url", limit=30)
+    await _enforce_knowledge_guardrails(db, tenant)
     if not payload.url.startswith(("http://", "https://")):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -804,12 +896,27 @@ async def upload_tenant_rate_card(
     embed_fn: EmbedFn | None = Depends(get_embed_fn),
     _auth: AuthClaims | None = Depends(require_tenant_owner),
 ) -> KnowledgeIngestResponse:
-    await _get_tenant_or_404(db, tenant_id)
+    tenant = await _get_tenant_or_404(db, tenant_id)
+    await _enforce_knowledge_guardrails(db, tenant)
+    allowed, retry_after = rate_limiter.check(
+        f"upload-tenant:{tenant_id}", limit=UPLOAD_RATE_LIMIT_PER_HOUR, window_seconds=3600.0
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many file uploads. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
     mime = payload.mime_type.strip().lower()
     if mime not in ALLOWED_UPLOAD_MIMES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Unsupported mime_type '{mime}'. Allowed: PDF, PNG, JPEG, WEBP.",
+        )
+    if len(payload.content_base64) > (MAX_UPLOAD_BYTES * 4 // 3) + 1024:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="File too large. Maximum upload size is 5 MB.",
         )
     try:
         raw_bytes = base64.b64decode(payload.content_base64, validate=True)
@@ -818,6 +925,11 @@ async def upload_tenant_rate_card(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid base64 payload.",
         ) from exc
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="File too large. Maximum upload size is 5 MB.",
+        )
 
     try:
         rows = await ingest_media(
@@ -898,7 +1010,9 @@ async def update_tenant_knowledge(
     embed_fn: EmbedFn | None = Depends(get_embed_fn),
     _auth: AuthClaims | None = Depends(require_tenant_owner),
 ) -> KnowledgeChunkSummary:
-    await _get_tenant_or_404(db, tenant_id)
+    tenant = await _get_tenant_or_404(db, tenant_id)
+    _enforce_tenant_action_rate(tenant.id, "kb-patch", limit=60)
+    await _enforce_knowledge_guardrails(db, tenant, check_chunk_cap=False)
     chunk = await _get_active_chunk_or_404(db, tenant_id, chunk_id)
     label = (payload.source_label or "").strip() or None
     chunk = await update_chunk_content(
@@ -924,7 +1038,9 @@ async def delete_tenant_knowledge(
     db: AsyncSession = Depends(get_db),
     _auth: AuthClaims | None = Depends(require_tenant_owner),
 ) -> Response:
-    await _get_tenant_or_404(db, tenant_id)
+    tenant = await _get_tenant_or_404(db, tenant_id)
+    _enforce_tenant_action_rate(tenant.id, "kb-patch", limit=60)
+    await _enforce_knowledge_guardrails(db, tenant, check_chunk_cap=False)
     chunk = await _get_active_chunk_or_404(db, tenant_id, chunk_id)
     chunk.is_active = False
     await db.commit()
@@ -940,8 +1056,11 @@ async def replace_tenant_knowledge(
     _auth: AuthClaims | None = Depends(require_tenant_owner),
 ) -> KnowledgeReplaceResponse:
     """Replace the rate card (website chunks are kept) in a single commit."""
-    await _get_tenant_or_404(db, tenant_id)
+    tenant = await _get_tenant_or_404(db, tenant_id)
+    _enforce_tenant_action_rate(tenant.id, "kb-replace", limit=20)
+    await _enforce_knowledge_guardrails(db, tenant, check_chunk_cap=False)
     deactivated = await deactivate_tenant_chunks(db, tenant_id, keep_source_types=("url",))
+    await _enforce_knowledge_guardrails(db, tenant, check_chunk_cap=True)
     try:
         rows = await ingest_text(
             db,
@@ -978,10 +1097,11 @@ async def start_gcal_oauth(
     tenant_id: uuid.UUID = Query(...),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
+    _auth: AuthClaims | None = Depends(require_tenant_owner),
 ) -> GCalStartResponse:
     _require_gcal_enabled(settings)
     await _get_tenant_or_404(db, tenant_id)
-    state = str(tenant_id)
+    state = create_gcal_oauth_state(tenant_id, settings)
     params = {
         "client_id": settings.google_client_id or "CONFIGURE_GOOGLE_CLIENT_ID",
         "redirect_uri": settings.google_redirect_uri,
@@ -1014,15 +1134,15 @@ async def gcal_oauth_callback(
     settings: Settings = Depends(get_settings),
     exchange_fn: GCalCodeExchangeFn = Depends(get_gcal_code_exchange_fn),
 ) -> GCalCallbackResponse:
+    _require_gcal_enabled(settings)
     try:
-        tenant_id = uuid.UUID(state)
+        tenant_id = verify_gcal_oauth_state(state, settings)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid OAuth state (expected tenant UUID).",
+            detail="Invalid or expired OAuth state.",
         ) from exc
 
-    _require_gcal_enabled(settings)
     tenant = await _get_tenant_or_404(db, tenant_id)
     token_data = await exchange_fn(code, settings)
     access_token = str(token_data.get("access_token") or "").strip()

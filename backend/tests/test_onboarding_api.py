@@ -129,7 +129,7 @@ class _InMemoryOnboardingDB:
                 return _FakeResult(list(counts.items()))
             return _FakeResult([sum(1 for m in self.messages if m.tenant_id == tid)])
 
-        if "count(knowledge_chunks.id)" in sql.lower():
+        if "count(" in sql.lower() and "FROM knowledge_chunks" in sql:
             tid = next((v for k, v in params.items() if "tenant_id" in k), None)
             return _FakeResult(
                 [sum(1 for c in self.chunks if c.tenant_id == tid and c.is_active)]
@@ -343,7 +343,7 @@ def test_gcal_oauth_start_and_callback_encrypts_tokens() -> None:
     assert "accounts.google.com" in start_res.json()["auth_url"]
     assert start_res.json()["configured"] is True
 
-    cb_res = client.get(f"/api/onboarding/gcal/callback?code=auth123&state={tid}")
+    cb_res = client.get(f"/api/onboarding/gcal/callback?code=auth123&state={start_res.json()['state']}")
     assert cb_res.status_code == 200
     assert cb_res.json()["gcal_connected"] is True
 
@@ -370,7 +370,7 @@ def test_gcal_and_whatsapp_return_403_while_coming_soon() -> None:
     assert db.tenants[0].plan_tier == "starter"
 
     assert client.get(f"/api/onboarding/gcal/start?tenant_id={tid}").status_code == 403
-    cb_res = client.get(f"/api/onboarding/gcal/callback?code=auth123&state={tid}")
+    cb_res = client.get("/api/onboarding/gcal/callback?code=auth123&state=dummy-state")
     assert cb_res.status_code == 403
     assert db.tenants[0].gcal_access_token is None
     wa = client.post(

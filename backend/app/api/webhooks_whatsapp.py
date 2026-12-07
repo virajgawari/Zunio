@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import uuid
@@ -25,6 +26,7 @@ from app.core.models import (
     Tenant,
 )
 from app.core.orchestrator import OrchestratorResult, process_inbound_message
+from app.core.rate_limit import check_monthly_token_cap, rate_limiter
 from app.core.security import decrypt_token
 from app.core.state_machine import BillingInactiveError
 from app.services.attachments import attachments_as_text
@@ -63,7 +65,8 @@ async def verify_whatsapp_webhook(
     if (
         hub_mode == "subscribe"
         and expected_token
-        and hub_verify_token == expected_token
+        and hub_verify_token is not None
+        and hmac.compare_digest(hub_verify_token, expected_token)
         and hub_challenge is not None
     ):
         return PlainTextResponse(content=hub_challenge, status_code=status.HTTP_200_OK)
@@ -130,8 +133,19 @@ async def receive_whatsapp_webhook(
     orchestrator_fn: OrchestratorCallable = Depends(get_orchestrator_fn),
 ) -> dict[str, Any]:
     """Validate HMAC signature, deduplicate wamid, run orchestrator, and deliver reply."""
+    if not settings.whatsapp_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="WhatsApp integration is disabled.",
+        )
+
     raw_body = await request.body()
     app_secret = (settings.whatsapp_app_secret or "").strip()
+    if settings.is_auth_enforced and (not app_secret or app_secret.startswith("your-")):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="WhatsApp webhook secret is not configured.",
+        )
     if app_secret and not app_secret.startswith("your-"):
         signature = request.headers.get("X-Hub-Signature-256")
         if not verify_webhook_signature(raw_body, signature, app_secret):
@@ -148,7 +162,7 @@ async def receive_whatsapp_webhook(
         ) from exc
 
     _log_status_events(payload)
-    inbound_messages = parse_webhook_messages(payload)
+    inbound_messages = parse_webhook_messages(payload)[:25]
     processed = 0
     deduplicated = 0
     skipped = 0
@@ -169,6 +183,20 @@ async def receive_whatsapp_webhook(
         )
         if (await db.execute(dup_stmt)).scalar_one_or_none() is not None:
             deduplicated += 1
+            continue
+
+        # 2b. Per-tenant rate limit & monthly token cap check
+        t_ok, _ = rate_limiter.check(
+            f"wa-tenant:{tenant.id}",
+            limit=settings.rate_limit_tenant_per_minute,
+            window_seconds=60.0,
+        )
+        if not t_ok:
+            skipped += 1
+            continue
+        within_cap, _, _ = await check_monthly_token_cap(db, tenant=tenant)
+        if not within_cap:
+            skipped += 1
             continue
 
         # 3. Resolve or create lead scoped to tenant_id
@@ -193,13 +221,15 @@ async def receive_whatsapp_webhook(
 
         history = await _load_recent_history(db, tenant_id=tenant.id, lead_id=lead.id)
 
+        bounded_text = inbound.text_body[:2000]
+
         # 4. Persist inbound message
         inbound_row = Message(
             id=uuid.uuid4(),
             tenant_id=tenant.id,
             lead_id=lead.id,
             direction=MessageDirection.INBOUND,
-            content=inbound.text_body,
+            content=bounded_text,
             whatsapp_msg_id=inbound.whatsapp_msg_id,
         )
         db.add(inbound_row)
@@ -214,7 +244,7 @@ async def receive_whatsapp_webhook(
                     tenant=t,
                     lead=l,
                     reason=reason,
-                    last_customer_message=inbound.text_body,
+                    last_customer_message=bounded_text,
                     settings=settings,
                 )
             except EscalationDeliveryError as exc:
@@ -225,7 +255,7 @@ async def receive_whatsapp_webhook(
                 db,
                 tenant=tenant,
                 lead=lead,
-                message_text=inbound.text_body,
+                message_text=bounded_text,
                 recent_history=history,
                 escalation_hook=_escalation_hook,
             )

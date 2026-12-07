@@ -24,7 +24,7 @@ from app.core.models import (
     Tenant,
 )
 from app.core.orchestrator import OrchestratorResult
-from app.core.rate_limit import SlidingWindowRateLimiter
+from app.core.rate_limit import SlidingWindowRateLimiter, _extract_message_tokens
 from app.main import create_app
 
 
@@ -34,6 +34,9 @@ class _FakeResult:
 
     def scalar_one_or_none(self) -> Any:
         return self._items[0] if self._items else None
+
+    def scalar_one(self) -> Any:
+        return self._items[0]
 
     def scalars(self) -> _FakeResult:
         return self
@@ -94,6 +97,31 @@ class _PublicChatDB:
                     for l in self.leads
                     if (tid is None or l.tenant_id == tid)
                     and (phone is None or l.customer_phone == phone)
+                ]
+            )
+
+        if "sum(" in sql.lower() and "FROM messages" in sql:
+            tid = next((v for k, v in params.items() if "tenant_id" in k), None)
+            return _FakeResult(
+                [
+                    sum(
+                        _extract_message_tokens(m.token_usage)
+                        for m in self.messages
+                        if tid is None or m.tenant_id == tid
+                    )
+                ]
+            )
+
+        if "count(" in sql.lower() and "FROM messages" in sql:
+            tid = next((v for k, v in params.items() if "tenant_id" in k), None)
+            return _FakeResult(
+                [
+                    sum(
+                        1
+                        for m in self.messages
+                        if (tid is None or m.tenant_id == tid)
+                        and m.direction in (MessageDirection.OUTBOUND, MessageDirection.DRAFT)
+                    )
                 ]
             )
 

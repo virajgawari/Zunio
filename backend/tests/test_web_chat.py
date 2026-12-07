@@ -24,6 +24,7 @@ from app.core.models import (
     Tenant,
 )
 from app.core.orchestrator import OrchestratorResult
+from app.core.rate_limit import _extract_message_tokens
 from app.core.state_machine import transition_lead
 from app.main import create_app
 from app.services.gcal import book_local_appointment, find_local_available_slots
@@ -35,6 +36,9 @@ class _FakeResult:
 
     def scalar_one_or_none(self) -> Any:
         return self._items[0] if self._items else None
+
+    def scalar_one(self) -> Any:
+        return self._items[0]
 
     def scalars(self) -> _FakeResult:
         return self
@@ -98,6 +102,31 @@ class _InMemoryChatDB:
                 and (phone is None or l.customer_phone == phone)
             ]
             return _FakeResult(matched)
+
+        if "sum(" in sql.lower() and "FROM messages" in sql:
+            tid = params.get("tenant_id_1")
+            return _FakeResult(
+                [
+                    sum(
+                        _extract_message_tokens(m.token_usage)
+                        for m in self.messages
+                        if tid is None or m.tenant_id == tid
+                    )
+                ]
+            )
+
+        if "count(" in sql.lower() and "FROM messages" in sql:
+            tid = params.get("tenant_id_1")
+            return _FakeResult(
+                [
+                    sum(
+                        1
+                        for m in self.messages
+                        if (tid is None or m.tenant_id == tid)
+                        and m.direction == MessageDirection.INBOUND
+                    )
+                ]
+            )
 
         if "FROM messages" in sql:
             tid = params.get("tenant_id_1")

@@ -86,6 +86,9 @@ function WebChatContent() {
   const [appointment, setAppointment] = useState<WebChatAppointmentSummary | null>(null);
   const [lastStatus, setLastStatus] = useState<string | null>(null);
   const [openCitationMsgId, setOpenCitationMsgId] = useState<string | null>(null);
+  const [testUsed, setTestUsed] = useState<number>(0);
+  const [testLimit, setTestLimit] = useState<number>(30);
+  const [resetting, setResetting] = useState<boolean>(false);
 
   const [loadingTenants, setLoadingTenants] = useState(true);
   const [sending, setSending] = useState(false);
@@ -136,6 +139,8 @@ function WebChatContent() {
       setAutomationMode(hist.automation_mode);
       setProposedSlots(hist.proposed_slots);
       setAppointment(hist.appointment);
+      if (typeof hist.test_messages_used === "number") setTestUsed(hist.test_messages_used);
+      if (typeof hist.test_messages_limit === "number") setTestLimit(hist.test_messages_limit);
       setLastStatus(null);
     } catch {
       // Ignore transient history fetch errors
@@ -199,6 +204,8 @@ function WebChatContent() {
       setAutomationMode(res.automation_mode);
       setProposedSlots(res.proposed_slots);
       setAppointment(res.appointment);
+      if (typeof res.test_messages_used === "number") setTestUsed(res.test_messages_used);
+      if (typeof res.test_messages_limit === "number") setTestLimit(res.test_messages_limit);
       setLastStatus(res.status);
     } catch (err) {
       setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
@@ -225,6 +232,28 @@ function WebChatContent() {
     setAppointment(null);
     setLastStatus(null);
     setError(null);
+  };
+
+  const handleResetTestChat = async () => {
+    if (!selectedTenantId || resetting || customerPhone.trim().length < 3) return;
+    setResetting(true);
+    setError(null);
+    try {
+      await api.resetChatHistory(selectedTenantId, customerPhone.trim());
+      setMessages([]);
+      setLeadState("NEW");
+      setPreferredLanguage("en");
+      setInterestedService(null);
+      setEscalationReason(null);
+      setProposedSlots([]);
+      setAppointment(null);
+      setLastStatus(null);
+      void loadHistory(selectedTenantId, customerPhone);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to reset test chat.");
+    } finally {
+      setResetting(false);
+    }
   };
 
   return (
@@ -330,13 +359,29 @@ function WebChatContent() {
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={handleNewCustomer}
-                className="rounded-full border border-[#E2D9CE] bg-[#FCFBF9] px-3.5 py-1.5 text-xs font-medium text-[#3D3832] transition-colors hover:bg-[#F3EEE6]"
-              >
-                + New Customer
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  data-testid="test-chat-quota-pill"
+                  className="rounded-full border border-[#E6DFD5] bg-[#FAF7F2] px-3 py-1 text-[11px] font-medium text-[#575049]"
+                >
+                  {Math.max(0, testLimit - testUsed)} / {testLimit} test messages remaining
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleResetTestChat()}
+                  disabled={resetting || sending}
+                  className="rounded-full border border-[#E2D9CE] bg-white px-3 py-1.5 text-xs font-medium text-[#3D3832] transition-colors hover:bg-[#F3EEE6] disabled:opacity-50"
+                >
+                  {resetting ? "Resetting…" : "Reset Test Chat"}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleNewCustomer}
+                  className="rounded-full border border-[#E2D9CE] bg-[#FCFBF9] px-3.5 py-1.5 text-xs font-medium text-[#3D3832] transition-colors hover:bg-[#F3EEE6]"
+                >
+                  + New Customer
+                </button>
+              </div>
             </div>
 
             {/* Messages Thread */}
