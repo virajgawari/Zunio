@@ -21,7 +21,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.models import QueueToken, QueueTokenStatus, Tenant
+from app.agents.schemas import ChatAttachment
+from app.core.models import Message, MessageDirection, QueueToken, QueueTokenStatus, Tenant
 from app.services.whatsapp_v4 import WhatsAppCloudClient, normalize_phone_digits
 
 logger = logging.getLogger(__name__)
@@ -293,6 +294,56 @@ async def request_token(
     return row
 
 
+def _build_token_card(
+    tenant: Tenant,
+    row: QueueToken,
+    *,
+    session_label: str,
+    people_ahead: int | None = None,
+    est_wait: int | None = None,
+    link: str | None = None,
+) -> dict[str, Any]:
+    """Build a serializable ChatAttachment token card from DB QueueToken fields."""
+    return ChatAttachment(
+        type="token",
+        title=tenant.business_name,
+        url=link,
+        token_number=row.token_number,
+        token_status=row.status,
+        session_label=session_label,
+        queue_date=row.queue_date.isoformat() if row.queue_date else None,
+        people_ahead=people_ahead,
+        est_wait_minutes=est_wait,
+        customer_name=row.customer_name,
+        appointment_info=row.notes,
+    ).model_dump(mode="json")
+
+
+def _record_lead_chat_message(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    lead_id: uuid.UUID | None,
+    content: str,
+    attachments: list[dict[str, Any]] | None = None,
+) -> None:
+    """Persist an outbound chat message for a web/WhatsApp lead when queue status changes."""
+    if lead_id is None or not content.strip():
+        return
+    db.add(
+        Message(
+            id=uuid.uuid4(),
+            tenant_id=tenant_id,
+            lead_id=lead_id,
+            direction=MessageDirection.OUTBOUND,
+            content=content,
+            attachments=attachments,
+            agent_name="owner",
+            critic_verdict="approved",
+        )
+    )
+
+
 async def approve_token(
     db: AsyncSession,
     tenant: Tenant,
@@ -316,17 +367,50 @@ async def approve_token(
     row.token_number = next_num
     row.status = QueueTokenStatus.WAITING.value
 
+    waiting_stmt = select(QueueToken).where(
+        QueueToken.tenant_id == tenant.id,
+        QueueToken.queue_date == row.queue_date,
+        QueueToken.session_key == row.session_key,
+        QueueToken.status == QueueTokenStatus.WAITING.value,
+    )
+    waiting_rows = list((await db.execute(waiting_stmt)).scalars().all())
+    people_ahead = sum(
+        1 for r in waiting_rows if r.token_number is not None and r.token_number < next_num
+    )
+    avg_min = max(1, int(getattr(tenant, "avg_token_minutes", 10) or 10))
+    est_wait = (people_ahead + 1) * avg_min
+
     session = resolve_active_session(tenant, row.session_key)
     link = _tracker_link(tenant, web_base_url)
-    msg = (
-        f"Token #{next_num} confirmed for {session['label']} at {tenant.business_name}. "
-        f"We will message you when your turn is near."
-    )
+    parts = [f"Token #{next_num} confirmed for {session['label']} at {tenant.business_name}."]
+    if row.notes:
+        parts.append(f"Appointment: {row.notes}")
+    if people_ahead == 0:
+        parts.append("Queue: You are next in line!")
+    else:
+        parts.append(f"Queue: {people_ahead} ahead (~{est_wait} min wait)")
+    parts.append("We will message you when your turn is near.")
     if link:
-        msg += f" Live queue: {link}"
+        parts.append(f"Live queue: {link}")
+    msg = "\n".join(parts)
 
     sent, wa_url = await dispatch_queue_whatsapp(
         tenant, row.customer_phone, msg, whatsapp_client=whatsapp_client
+    )
+    token_card = _build_token_card(
+        tenant,
+        row,
+        session_label=session["label"],
+        people_ahead=people_ahead,
+        est_wait=est_wait,
+        link=link,
+    )
+    _record_lead_chat_message(
+        db,
+        tenant_id=tenant.id,
+        lead_id=row.lead_id,
+        content=msg,
+        attachments=[token_card],
     )
     await db.flush()
 
@@ -336,7 +420,7 @@ async def approve_token(
         customer_name=row.customer_name,
         customer_phone=row.customer_phone,
         alert_type="approved",
-        people_ahead=0,
+        people_ahead=people_ahead,
         message_text=msg,
         wa_me_url=wa_url,
         sent_via_cloud_api=sent,
@@ -422,6 +506,7 @@ async def advance_queue_next(
     alerts: list[QueueAlertItem] = []
     avg_min = max(1, int(getattr(tenant, "avg_token_minutes", 10) or 10))
     far_ahead, near_ahead = _notify_ahead_thresholds(tenant)
+    link = _tracker_link(tenant, web_base_url)
 
     if waiting:
         next_patient = waiting.pop(0)
@@ -433,6 +518,22 @@ async def advance_queue_next(
             )
             sent, wa_url = await dispatch_queue_whatsapp(
                 tenant, next_patient.customer_phone, msg, whatsapp_client=whatsapp_client
+            )
+            _record_lead_chat_message(
+                db,
+                tenant_id=tenant.id,
+                lead_id=next_patient.lead_id,
+                content=msg,
+                attachments=[
+                    _build_token_card(
+                        tenant,
+                        next_patient,
+                        session_label=session["label"],
+                        people_ahead=0,
+                        est_wait=0,
+                        link=link,
+                    )
+                ],
             )
             next_patient.notified_next_at = now_utc
             alerts.append(
@@ -462,6 +563,22 @@ async def advance_queue_next(
                 sent, wa_url = await dispatch_queue_whatsapp(
                     tenant, patient.customer_phone, msg, whatsapp_client=whatsapp_client
                 )
+                _record_lead_chat_message(
+                    db,
+                    tenant_id=tenant.id,
+                    lead_id=patient.lead_id,
+                    content=msg,
+                    attachments=[
+                        _build_token_card(
+                            tenant,
+                            patient,
+                            session_label=session["label"],
+                            people_ahead=idx,
+                            est_wait=est_mins,
+                            link=link,
+                        )
+                    ],
+                )
                 patient.notified_next_at = now_utc
                 alerts.append(
                     QueueAlertItem(
@@ -483,6 +600,22 @@ async def advance_queue_next(
                 )
                 sent, wa_url = await dispatch_queue_whatsapp(
                     tenant, patient.customer_phone, msg, whatsapp_client=whatsapp_client
+                )
+                _record_lead_chat_message(
+                    db,
+                    tenant_id=tenant.id,
+                    lead_id=patient.lead_id,
+                    content=msg,
+                    attachments=[
+                        _build_token_card(
+                            tenant,
+                            patient,
+                            session_label=session["label"],
+                            people_ahead=idx,
+                            est_wait=est_mins,
+                            link=link,
+                        )
+                    ],
                 )
                 patient.notified_approaching_at = now_utc
                 alerts.append(
@@ -518,6 +651,16 @@ async def set_token_status(
     if row is None or row.tenant_id != tenant.id:
         raise LookupError("Token not found.")
     row.status = new_status.value
+    if new_status == QueueTokenStatus.CANCELLED and row.lead_id is not None:
+        _record_lead_chat_message(
+            db,
+            tenant_id=tenant.id,
+            lead_id=row.lead_id,
+            content=(
+                f"Your appointment request at {tenant.business_name} could not be accepted. "
+                "Please message us here to pick another time."
+            ),
+        )
     await db.flush()
     return row
 

@@ -443,7 +443,7 @@ export function PublicChatView({
               <div>
                 <p className="font-semibold">
                   {queueToken.status === "cancelled"
-                    ? "This request couldn't be accepted — message below to pick another time."
+                    ? "Booking cancelled — message below to pick another time."
                     : `Token #${queueToken.token_number ?? "—"} · ${queueToken.status}`}
                 </p>
               </div>

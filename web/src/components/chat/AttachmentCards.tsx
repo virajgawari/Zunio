@@ -103,6 +103,89 @@ function LocationCard({ a }: { a: ChatAttachment }) {
   );
 }
 
+function TokenCard({ a }: { a: ChatAttachment }) {
+  const href = safeUrl(a.url);
+  const isCalled = a.token_status === "called";
+  const statusLabel = isCalled
+    ? "Your Turn"
+    : a.token_status === "waiting"
+      ? "Confirmed"
+      : a.token_status
+        ? a.token_status.replace(/_/g, " ")
+        : "Confirmed";
+  return (
+    <div
+      data-testid="chat-token-card"
+      className={`rounded-xl border p-3 shadow-2xs ${
+        isCalled
+          ? "border-[#1B4332] bg-[#1B4332] text-white"
+          : "border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]"
+      }`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <span
+            className={`inline-block rounded-lg px-2 py-0.5 text-xs font-bold tracking-wide ${
+              isCalled ? "bg-white text-[#1B4332]" : "bg-[#1B4332] text-white"
+            }`}
+          >
+            TOKEN #{a.token_number ?? "—"}
+          </span>
+          {a.title && (
+            <p className={`mt-1 text-xs font-semibold ${isCalled ? "text-white" : "text-[#1F1C18]"}`}>
+              {a.title}
+            </p>
+          )}
+        </div>
+        <span
+          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+            isCalled ? "bg-[#6EE7B7] text-[#065F46]" : "bg-white text-[#047857]"
+          }`}
+        >
+          {statusLabel}
+        </span>
+      </div>
+
+      {(a.session_label || a.queue_date) && (
+        <p className={`mt-1.5 text-xs ${isCalled ? "text-white/90" : "text-[#065F46]"}`}>
+          {[a.session_label, a.queue_date].filter(Boolean).join(" · ")}
+        </p>
+      )}
+      {a.customer_name && (
+        <p className={`mt-0.5 text-xs ${isCalled ? "text-white/90" : "text-[#3D3832]"}`}>
+          Patient: <span className="font-medium">{a.customer_name}</span>
+        </p>
+      )}
+      {a.appointment_info && (
+        <p className={`mt-0.5 text-xs ${isCalled ? "text-white/90" : "text-[#3D3832]"}`}>
+          {a.appointment_info}
+        </p>
+      )}
+      {typeof a.people_ahead === "number" && (
+        <p className={`mt-1 text-xs font-medium ${isCalled ? "text-[#6EE7B7]" : "text-[#047857]"}`}>
+          {a.people_ahead === 0
+            ? "You are next in line!"
+            : `${a.people_ahead} ahead${typeof a.est_wait_minutes === "number" ? ` · ~${a.est_wait_minutes} min wait` : ""}`}
+        </p>
+      )}
+      {href && (
+        <a
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer nofollow"
+          className={`mt-2 inline-flex min-h-8 items-center rounded-lg px-3 py-1 text-xs font-semibold transition-colors ${
+            isCalled
+              ? "bg-white text-[#1B4332] hover:bg-[#FAF9F6]"
+              : "bg-[#1B4332] text-white hover:bg-[#143326]"
+          }`}
+        >
+          View Live Queue ↗
+        </a>
+      )}
+    </div>
+  );
+}
+
 export function AttachmentCards({ attachments }: { attachments?: ChatAttachment[] | null }) {
   if (!attachments?.length) return null;
   return (
@@ -114,6 +197,8 @@ export function AttachmentCards({ attachments }: { attachments?: ChatAttachment[
           <LinkCard key={i} a={a} />
         ) : a.type === "location" ? (
           <LocationCard key={i} a={a} />
+        ) : a.type === "token" ? (
+          <TokenCard key={i} a={a} />
         ) : null
       )}
     </div>

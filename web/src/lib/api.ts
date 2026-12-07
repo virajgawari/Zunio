@@ -76,7 +76,7 @@ export interface Tenant {
 export type BusinessType = "services" | "ecommerce" | "restaurant" | "retail" | "other";
 
 export interface ChatAttachment {
-  type: "product" | "link" | "location";
+  type: "product" | "link" | "location" | "token";
   title: string;
   url?: string | null;
   image_url?: string | null;
@@ -86,6 +86,14 @@ export interface ChatAttachment {
   address?: string | null;
   latitude?: number | null;
   longitude?: number | null;
+  token_number?: number | null;
+  token_status?: string | null;
+  session_label?: string | null;
+  queue_date?: string | null;
+  people_ahead?: number | null;
+  est_wait_minutes?: number | null;
+  customer_name?: string | null;
+  appointment_info?: string | null;
   escalation_contact_name?: string | null;
   escalation_contact_phone?: string | null;
   escalation_contact_email?: string | null;

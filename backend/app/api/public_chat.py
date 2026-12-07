@@ -893,8 +893,8 @@ async def book_public_token(
 
     inbound_summary = f"Requested {slot_human}" + (f" ({reason_clean})" if reason_clean else "")
     reply_text = (
-        f"Your appointment request for {slot_human} has been sent to {tenant.business_name}. "
-        "You'll see your token number right here as soon as reception accepts it."
+        f"Your appointment request for {service_name} on {slot_human} has been sent to {tenant.business_name}. "
+        "You'll see your token card right here as soon as reception accepts it."
     )
     db.add(
         Message(

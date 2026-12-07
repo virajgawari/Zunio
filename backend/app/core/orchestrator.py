@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Literal
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.booking_agent import run_booking_agent
@@ -21,6 +22,7 @@ from app.agents.rag_agent import (
 )
 from app.agents.router_agent import run_router_agent
 from app.agents.schemas import (
+    ActiveAppointmentSummary,
     BookingInput,
     BookingOutput,
     ChatTurn,
@@ -38,11 +40,14 @@ from app.agents.schemas import (
 )
 from app.core.models import (
     Appointment,
+    AppointmentStatus,
     AutomationMode,
     Lead,
     LeadState,
     Message,
     MessageDirection,
+    QueueToken,
+    QueueTokenStatus,
     Tenant,
 )
 from app.core.phone import effective_contact_phone
@@ -435,12 +440,35 @@ async def _process_inbound_message_impl(
         GroundingChunk(chunk_id=c.chunk_id, content=c.content) for c in retrieved_chunks
     ]
 
-    # 5. Fetch available slots (or live queue summary) if routed to Agent 3
+    # 5. Fetch available slots (or live queue summary) and active appointment if routed to Agent 3
     available_slots: list[TimeSlot] = []
+    active_appt: Appointment | None = None
+    active_appointment_summary: ActiveAppointmentSummary | None = None
     proposed_slots = _parse_proposed_slots(lead.proposed_slots)
     cal_svc = gcal_service or GoogleCalendarService()
     is_token_queue = getattr(tenant, "booking_mode", "time_slots") == "token_queue"
     if router_out.target_agent == "3_booking" and booking:
+        appt_stmt = (
+            select(Appointment)
+            .where(
+                Appointment.tenant_id == tenant.id,
+                Appointment.lead_id == lead.id,
+                Appointment.status.in_(
+                    [AppointmentStatus.CONFIRMED, AppointmentStatus.PENDING_APPROVAL]
+                ),
+            )
+            .order_by(Appointment.created_at.desc())
+            .limit(1)
+        )
+        active_appt = (await db.execute(appt_stmt)).scalar_one_or_none()
+        if active_appt is not None:
+            active_appointment_summary = ActiveAppointmentSummary(
+                id=active_appt.id,
+                service_name=active_appt.service_name,
+                start_iso=active_appt.start_time.isoformat(),
+                end_iso=active_appt.end_time.isoformat(),
+                status=active_appt.status.value,
+            )
         if is_token_queue:
             queue_summary = await summarize_queue_for_ai(db, tenant)
             queue_chunk = RetrievedChunk(
@@ -543,6 +571,7 @@ async def _process_inbound_message_impl(
                     customer_contact_phone=effective_contact_phone(lead),
                     require_contact=True,
                     interested_service=lead.interested_service,
+                    active_appointment=active_appointment_summary,
                     proposed_slots=proposed_slots,
                     available_slots=available_slots,
                     service_chunks=grounding_chunks,
@@ -558,6 +587,13 @@ async def _process_inbound_message_impl(
             draft_reply = booking_out.draft_reply
             cited_ids = booking_out.cited_chunk_ids
             critic_slots = [*proposed_slots, *available_slots]
+            if active_appointment_summary is not None:
+                critic_slots.append(
+                    TimeSlot(
+                        start_iso=active_appointment_summary.start_iso,
+                        end_iso=active_appointment_summary.end_iso,
+                    )
+                )
 
         canned_no_context = (
             source_agent == "2_rag"
@@ -685,6 +721,24 @@ async def _process_inbound_message_impl(
                         )
                     lead.proposed_slots = []
                     _apply_safe_transition(lead, "BOOKED")
+                elif booking_out.action == "cancel_booking" and active_appt is not None:
+                    active_appt.status = AppointmentStatus.CANCELLED
+                    tok_stmt = select(QueueToken).where(
+                        QueueToken.tenant_id == tenant.id,
+                        QueueToken.lead_id == lead.id,
+                        QueueToken.status.in_(
+                            [
+                                QueueTokenStatus.PENDING_APPROVAL.value,
+                                QueueTokenStatus.WAITING.value,
+                                QueueTokenStatus.CALLED.value,
+                            ]
+                        ),
+                    )
+                    active_tokens = list((await db.execute(tok_stmt)).scalars().all())
+                    for tok in active_tokens:
+                        tok.status = QueueTokenStatus.CANCELLED.value
+                    lead.proposed_slots = []
+                    _apply_safe_transition(lead, "QUALIFYING")
                 else:
                     _apply_safe_transition(
                         lead,

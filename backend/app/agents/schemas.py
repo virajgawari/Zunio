@@ -80,7 +80,7 @@ class RetrievedChunk(BaseModel):
 class ChatAttachment(BaseModel):
     """A card shown under an assistant reply. Built from database rows only, never model text."""
 
-    type: Literal["product", "link", "location"]
+    type: Literal["product", "link", "location", "token"]
     title: str = ""
     url: str | None = None
     image_url: str | None = None
@@ -90,6 +90,14 @@ class ChatAttachment(BaseModel):
     address: str | None = None
     latitude: float | None = None
     longitude: float | None = None
+    token_number: int | None = None
+    token_status: str | None = None
+    session_label: str | None = None
+    queue_date: str | None = None
+    people_ahead: int | None = None
+    est_wait_minutes: int | None = None
+    customer_name: str | None = None
+    appointment_info: str | None = None
 
 
 class QuotedPrice(BaseModel):
@@ -139,6 +147,14 @@ class ServiceIntakeRule(BaseModel):
     required: bool = True
 
 
+class ActiveAppointmentSummary(BaseModel):
+    id: uuid.UUID
+    service_name: str
+    start_iso: str
+    end_iso: str
+    status: str
+
+
 class BookingInput(BaseModel):
     tenant_id: uuid.UUID
     lead_id: uuid.UUID
@@ -149,6 +165,7 @@ class BookingInput(BaseModel):
     customer_contact_phone: str | None = None
     require_contact: bool = False
     interested_service: str | None = None
+    active_appointment: ActiveAppointmentSummary | None = None
     proposed_slots: list[TimeSlot] = Field(default_factory=list)
     available_slots: list[TimeSlot] = Field(default_factory=list)
     service_chunks: list[GroundingChunk] = Field(default_factory=list)
@@ -158,7 +175,7 @@ class BookingInput(BaseModel):
 
 
 class BookingOutput(BaseModel):
-    action: Literal["ask_details", "propose_slots", "confirm_booking", "escalate"]
+    action: Literal["ask_details", "propose_slots", "confirm_booking", "cancel_booking", "escalate"]
     draft_reply: str
     selected_slot: TimeSlot | None = None
     newly_proposed_slots: list[TimeSlot] = Field(default_factory=list)

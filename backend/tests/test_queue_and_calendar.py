@@ -459,5 +459,220 @@ async def test_orchestrator_token_queue_creates_pending_token() -> None:
     assert db.tokens[0].source == "whatsapp"
 
 
+@pytest.mark.asyncio
+async def test_approve_advance_and_cancel_record_chat_messages_with_token_card() -> None:
+    clinic = _make_clinic()
+    db = _QueueAndCalDB([clinic])
+    lead_id = uuid.uuid4()
+
+    req = await queue_svc.request_token(
+        db,  # type: ignore[arg-type]
+        clinic,
+        customer_name="Ananya",
+        customer_phone="+919820011111",
+        session_key="morning",
+        source="web",
+        lead_id=lead_id,
+        notes="Dental Consultation · Tue 08 Dec, 02:00 PM · Toothache",
+    )
+    tok, alert = await queue_svc.approve_token(
+        db,  # type: ignore[arg-type]
+        clinic,
+        req.id,
+        web_base_url="https://app.example.com",
+    )
+    assert tok.token_number == 1
+    assert alert.people_ahead == 0
+    assert len(db.messages) == 1
+    approved_msg = db.messages[0]
+    assert approved_msg.lead_id == lead_id
+    assert "Token #1" in approved_msg.content
+    assert "Morning OPD" in approved_msg.content
+    assert "Dental Consultation" in approved_msg.content
+    assert approved_msg.attachments is not None
+    assert len(approved_msg.attachments) == 1
+    card = approved_msg.attachments[0]
+    assert card["type"] == "token"
+    assert card["token_number"] == 1
+    assert card["session_label"] == "Morning OPD"
+    assert "Dental Consultation" in (card["appointment_info"] or "")
+    assert card["people_ahead"] == 0
+    assert card["url"] == "https://app.example.com/q/arogya"
+
+    # Advancing queue calls Token #1 -> sends "It's your turn" + token card to chat
+    await queue_svc.advance_queue_next(
+        db,  # type: ignore[arg-type]
+        clinic,
+        session_key="morning",
+        web_base_url="https://app.example.com",
+    )
+    assert len(db.messages) == 2
+    assert "It's your turn now" in db.messages[1].content
+    assert db.messages[1].attachments is not None
+    assert db.messages[1].attachments[0]["token_status"] == "called"
+
+    # Declining / cancelling a pending token records a chat message
+    req2 = await queue_svc.request_token(
+        db,  # type: ignore[arg-type]
+        clinic,
+        customer_name="Ananya",
+        customer_phone="+919820011111",
+        session_key="morning",
+        source="web",
+        lead_id=lead_id,
+    )
+    await queue_svc.set_token_status(
+        db,  # type: ignore[arg-type]
+        clinic,
+        req2.id,
+        QueueTokenStatus.CANCELLED,
+    )
+    assert len(db.messages) == 3
+    assert "could not be accepted" in db.messages[2].content
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_cancel_booking_cancels_appointment_and_token() -> None:
+    clinic = _make_clinic()
+    lead = Lead(
+        id=uuid.uuid4(),
+        tenant_id=clinic.id,
+        customer_phone="web_cancel_1",
+        customer_name="Rohan",
+        contact_phone="+919820012345",
+        preferred_language="en",
+        state=LeadState.BOOKED,
+        proposed_slots=[],
+    )
+    tomorrow = (datetime.now(IST) + timedelta(days=1)).date()
+    appt = Appointment(
+        id=uuid.uuid4(),
+        tenant_id=clinic.id,
+        lead_id=lead.id,
+        kind="booking",
+        source="web",
+        customer_name="Rohan",
+        customer_phone="+919820012345",
+        service_name="Consultation",
+        start_time=datetime(tomorrow.year, tomorrow.month, tomorrow.day, 14, 0, tzinfo=IST),
+        end_time=datetime(tomorrow.year, tomorrow.month, tomorrow.day, 14, 30, tzinfo=IST),
+        status=AppointmentStatus.CONFIRMED,
+    )
+    tok = QueueToken(
+        id=uuid.uuid4(),
+        tenant_id=clinic.id,
+        lead_id=lead.id,
+        queue_date=tomorrow,
+        session_key="morning",
+        token_number=4,
+        status=QueueTokenStatus.WAITING.value,
+        source="web",
+        customer_name="Rohan",
+        customer_phone="+919820012345",
+    )
+    db = _QueueAndCalDB([clinic])
+    db.appointments.append(appt)
+    db.tokens.append(tok)
+
+    class _FakeLLM:
+        async def generate_structured(self, *, response_schema, user_prompt, **_kwargs):
+            from app.services.llm_client import LLMResult
+
+            if response_schema is RouterOutput:
+                return LLMResult(
+                    data=RouterOutput(
+                        detected_language="en",
+                        intent="reschedule_cancel",
+                        sentiment="neutral",
+                        target_agent="3_booking",
+                        engagement_quality="genuine",
+                    ),
+                    provider="fake",
+                    model="fake",
+                    token_usage={},
+                )
+            if response_schema is BookingOutput:
+                assert "active_appointment" in user_prompt
+                return LLMResult(
+                    data=BookingOutput(
+                        action="cancel_booking",
+                        draft_reply="Your Consultation appointment has been cancelled. Let me know if you want to rebook.",
+                        next_state="QUALIFYING",
+                    ),
+                    provider="fake",
+                    model="fake",
+                    token_usage={},
+                )
+            return LLMResult(
+                data=CriticOutput(
+                    approved=True,
+                    violation_type="none",
+                    reason="ok",
+                    should_escalate=False,
+                ),
+                provider="fake",
+                model="fake",
+                token_usage={},
+            )
+
+    res = await process_inbound_message(
+        db,  # type: ignore[arg-type]
+        tenant=clinic,
+        lead=lead,
+        message_text="Please cancel my appointment",
+        recent_history=[],
+        llm_client=_FakeLLM(),  # type: ignore[arg-type]
+        chunk_retriever=lambda _db, _tid, _q: _async_empty(),  # type: ignore[arg-type]
+    )
+    assert res.lead_state == LeadState.QUALIFYING
+    assert appt.status == AppointmentStatus.CANCELLED
+    assert tok.status == QueueTokenStatus.CANCELLED.value
+    assert "cancelled" in res.reply_text.lower()
+
+
+def test_booking_hard_rules_preserve_requested_slot_and_guard_cancel() -> None:
+    from app.agents.booking_agent import enforce_booking_hard_rules
+    from app.agents.schemas import BookingInput, TimeSlot
+
+    slot_10am = TimeSlot(start_iso="2026-12-08T10:00:00+05:30", end_iso="2026-12-08T10:30:00+05:30")
+    slot_2pm = TimeSlot(start_iso="2026-12-08T14:00:00+05:30", end_iso="2026-12-08T14:30:00+05:30")
+
+    # Requesting 2pm without contact info keeps 2pm at index 0 of newly_proposed_slots
+    b_in = BookingInput(
+        tenant_id=uuid.uuid4(),
+        lead_id=uuid.uuid4(),
+        detected_language="en",
+        current_state="QUALIFYING",
+        require_contact=True,
+        proposed_slots=[slot_10am],
+        available_slots=[slot_10am, slot_2pm],
+        message_text="I want to book an appointment at 2 pm",
+    )
+    out = enforce_booking_hard_rules(
+        b_in,
+        BookingOutput(
+            action="confirm_booking",
+            draft_reply="2:00 PM is available!",
+            selected_slot=slot_2pm,
+            next_state="BOOKED",
+        ),
+    )
+    assert out.action == "propose_slots"
+    assert out.needs_contact is True
+    assert out.newly_proposed_slots[0] == slot_2pm
+
+    # cancel_booking without active_appointment downgrades to ask_details
+    cancel_out = enforce_booking_hard_rules(
+        b_in,
+        BookingOutput(
+            action="cancel_booking",
+            draft_reply="Cancelled.",
+            next_state="QUALIFYING",
+        ),
+    )
+    assert cancel_out.action == "ask_details"
+    assert cancel_out.next_state == "QUALIFYING"
+
+
 async def _async_empty() -> list[Any]:
     return []

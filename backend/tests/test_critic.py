@@ -68,6 +68,9 @@ class _FakeAsyncSession:
             def all(self) -> list[object]:
                 return []
 
+            def scalar_one_or_none(self) -> None:
+                return None
+
         return _Empty()
 
 

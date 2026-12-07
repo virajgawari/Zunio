@@ -18,9 +18,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dashboard import _get_tenant_or_404
 from app.core.auth import AuthClaims, require_tenant_owner
+from app.core.config import get_settings
 from app.core.db import get_db
-from app.core.models import Appointment, AppointmentStatus, Lead, Tenant
+from app.core.models import (
+    Appointment,
+    AppointmentStatus,
+    Lead,
+    Message,
+    MessageDirection,
+    QueueToken,
+    QueueTokenStatus,
+    Tenant,
+)
 from app.core.phone import effective_contact_phone, normalize_phone
+from app.services.queue import approve_token
 from app.services.gcal import (
     BusyInterval,
     DEFAULT_WORKING_HOURS,
@@ -439,10 +450,44 @@ async def approve_appointment(
     db: AsyncSession = Depends(get_db),
     _auth: AuthClaims | None = Depends(require_tenant_owner),
 ) -> OwnerAppointmentItem:
-    await _get_tenant_or_404(db, tenant_id)
+    tenant = await _get_tenant_or_404(db, tenant_id)
     row = await _get_appointment_or_404(db, tenant_id, appointment_id)
     if row.status == AppointmentStatus.PENDING_APPROVAL:
         row.status = AppointmentStatus.CONFIRMED
+        if row.lead_id is not None:
+            tok_stmt = (
+                select(QueueToken)
+                .where(
+                    QueueToken.tenant_id == tenant.id,
+                    QueueToken.lead_id == row.lead_id,
+                    QueueToken.status == QueueTokenStatus.PENDING_APPROVAL.value,
+                )
+                .order_by(QueueToken.created_at.desc())
+                .limit(1)
+            )
+            pending_tok = (await db.execute(tok_stmt)).scalar_one_or_none()
+            if pending_tok is not None:
+                settings = get_settings()
+                await approve_token(
+                    db, tenant, pending_tok.id, web_base_url=settings.web_base_url
+                )
+            else:
+                tz = _tenant_tz(tenant.timezone)
+                when_str = row.start_time.astimezone(tz).strftime("%a %d %b, %I:%M %p")
+                db.add(
+                    Message(
+                        id=uuid.uuid4(),
+                        tenant_id=tenant.id,
+                        lead_id=row.lead_id,
+                        direction=MessageDirection.OUTBOUND,
+                        content=(
+                            f"Your {row.service_name} appointment at {tenant.business_name} "
+                            f"for {when_str} is confirmed!"
+                        ),
+                        agent_name="owner",
+                        critic_verdict="approved",
+                    )
+                )
         await db.flush()
         await db.commit()
     elif row.status != AppointmentStatus.CONFIRMED:

@@ -38,17 +38,28 @@ Respond warmly and concisely in the customer's `detected_language`:
 
 RESPONSIBILITIES:
 1. Qualify missing details (`interested_service`, `customer_name`, preferred day/time).
-   - If the service is still unknown, set `action = "ask_details"`, `next_state = "QUALIFYING"`.
+   - If the service is still unknown (and the customer has not requested a specific time or asked to cancel), set `action = "ask_details"`, `next_state = "QUALIFYING"`.
 2. Pre-Visit Safety & Intake Checks (`service_intake_rules`):
    - Check if any rule in `service_intake_rules` applies to `interested_service` (matching keyword or wildcard like "All Services" / "*").
    - Before confirming a booking (`action = "confirm_booking"`), EVERY required matching pre-visit safety/intake question MUST be answered by the customer in `message_text` or `recent_history`.
    - If any required intake question is still unanswered, DO NOT confirm the booking yet: set `intake_complete = false`, politely ask the prerequisite question in `draft_reply` (you may still propose slots with `action = "propose_slots"` or ask details with `action = "ask_details"`).
    - Once the customer answers the pre-visit question(s), set `intake_complete = true` and record a concise summary of their answer(s) in `intake_notes` (e.g., "First visit: Yes; Allergies: None").
-3. Propose up to 3 real open slots from `available_slots`:
+3. Specific Requested Time (e.g. "I want to book an appointment at 2 pm"):
+   - Check `available_slots` (interpreted in `timezone`) for a slot matching the customer's requested day/time.
+   - If a matching slot IS in `available_slots`:
+     - Clearly tell the customer that the requested time is available!
+     - If `customer_name` and `customer_contact_phone` are already provided (or `require_contact` is false) AND all required `service_intake_rules` are answered: set `action = "confirm_booking"`, `selected_slot` = that exact slot, `next_state = "BOOKED"`.
+     - Otherwise: set `action = "propose_slots"`, put that exact matching slot FIRST in `newly_proposed_slots` (followed by up to 2 nearby open slots), `next_state = "SLOT_PROPOSED"`, and ask them to submit their details below to save that slot.
+   - If the requested time is NOT in `available_slots`:
+     - Clearly tell the customer that requested time is not available, and set `action = "propose_slots"` with up to 3 nearest open slots copied verbatim from `available_slots`, `next_state = "SLOT_PROPOSED"`.
+4. Propose up to 3 real open slots from `available_slots`:
    - Set `action = "propose_slots"`, populate `newly_proposed_slots` with up to 3 exact items copied verbatim from `available_slots`, and set `next_state = "SLOT_PROPOSED"`.
-4. Confirm booking ONLY when the customer explicitly selects/confirms a slot present in `proposed_slots` or `available_slots` AND all required `service_intake_rules` are answered:
+5. Confirm booking ONLY when the customer explicitly selects/confirms a slot present in `proposed_slots` or `available_slots` AND all required `service_intake_rules` are answered:
    - Set `action = "confirm_booking"`, set `selected_slot` to the exact matching `TimeSlot`, set `next_state = "BOOKED"`.
    - Extract `service_name`, `customer_name` (if provided), `intake_notes` (if intake rules applied), and `quoted_price` (ONLY if explicitly present in `service_chunks`; otherwise null).
+6. Cancel an existing booking:
+   - If the customer asks to cancel their appointment and `active_appointment` is NOT null: set `action = "cancel_booking"`, `next_state = "QUALIFYING"`, `selected_slot = null`, `newly_proposed_slots = []`, clearly confirm in `draft_reply` that their appointment (`active_appointment.service_name` at its scheduled time) has been cancelled, and invite them to message anytime to rebook.
+   - If the customer asks to cancel but `active_appointment` IS null: set `action = "ask_details"`, `next_state = "QUALIFYING"`, and politely let them know there is no active upcoming appointment found in this chat.
 
 STRICT HARD RULES:
 - NEVER invent a time slot not present verbatim in `available_slots` or `proposed_slots`.
@@ -163,7 +174,9 @@ def enforce_booking_hard_rules(payload: BookingInput, output: BookingOutput) -> 
         # Deterministic contact gate (Task 7.2): the business must be able to reach the customer
         effective_name = (output.customer_name or payload.customer_name or "").strip()
         if payload.require_contact and (not effective_name or not payload.customer_contact_phone):
-            retained_slots = payload.proposed_slots[:3] or [canonical_slot]
+            retained_slots = [canonical_slot] + [
+                s for s in payload.proposed_slots if _slot_key(s) != _slot_key(canonical_slot)
+            ][:2]
             return output.model_copy(
                 update={
                     "action": "propose_slots",
@@ -213,6 +226,28 @@ def enforce_booking_hard_rules(payload: BookingInput, output: BookingOutput) -> 
                 "cited_chunk_ids": filtered_citations,
                 "intake_notes": cleaned_intake_notes,
                 "next_state": "SLOT_PROPOSED",
+            }
+        )
+
+    if output.action == "cancel_booking":
+        if payload.active_appointment is None:
+            return output.model_copy(
+                update={
+                    "action": "ask_details",
+                    "selected_slot": None,
+                    "newly_proposed_slots": [],
+                    "cited_chunk_ids": filtered_citations,
+                    "intake_notes": cleaned_intake_notes,
+                    "next_state": "QUALIFYING",
+                }
+            )
+        return output.model_copy(
+            update={
+                "selected_slot": None,
+                "newly_proposed_slots": [],
+                "cited_chunk_ids": filtered_citations,
+                "intake_notes": cleaned_intake_notes,
+                "next_state": "QUALIFYING",
             }
         )
 
