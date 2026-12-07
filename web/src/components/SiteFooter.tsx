@@ -13,7 +13,7 @@ const LINKS = [
 export function SiteFooter() {
   const pathname = usePathname();
   // The embeddable widget and standalone booking view have no footer.
-  if (pathname.startsWith("/embed/") || pathname.startsWith("/b/")) return null;
+  if (pathname.startsWith("/embed/") || pathname.startsWith("/b/") || pathname.startsWith("/q/")) return null;
 
   return (
     <footer className="border-t border-[#E6DFD5] bg-[#F6F3EE]">

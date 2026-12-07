@@ -109,7 +109,10 @@ export function PublicChatView({
       const storageKey = `zeroleak_visitor_token_${slug}`;
       let savedToken: string | undefined;
       try {
-        savedToken = window.sessionStorage.getItem(storageKey) ?? undefined;
+        savedToken =
+          window.localStorage.getItem(storageKey) ??
+          window.sessionStorage.getItem(storageKey) ??
+          undefined;
       } catch {
         // Ignore storage restrictions inside sandboxed iframes
       }
@@ -117,9 +120,13 @@ export function PublicChatView({
       const session = await api.createPublicVisitorSession(slug, savedToken);
       setVisitorToken(session.visitor_token);
       try {
-        window.sessionStorage.setItem(storageKey, session.visitor_token);
+        window.localStorage.setItem(storageKey, session.visitor_token);
       } catch {
-        // Ignore
+        try {
+          window.sessionStorage.setItem(storageKey, session.visitor_token);
+        } catch {
+          // Ignore
+        }
       }
 
       const history = await api.getPublicChatHistory(slug, session.visitor_token);

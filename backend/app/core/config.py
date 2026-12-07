@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     auth_required: bool = False
     invite_code: str = ""
     jwt_expire_minutes: int = 60 * 24 * 7  # 7 days
-    visitor_token_expire_minutes: int = 60 * 24  # 24 hours
+    visitor_token_expire_minutes: int = 60 * 24 * 30  # 30 days
     founder_admin_email: str = ""
     founder_admin_secret: str = ""
     founder_admin_password_hash: str = ""
