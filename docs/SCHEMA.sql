@@ -485,3 +485,24 @@ CREATE INDEX IF NOT EXISTS idx_queue_tokens_tenant_date_session
 CREATE UNIQUE INDEX IF NOT EXISTS uq_queue_tokens_number
     ON queue_tokens (tenant_id, queue_date, session_key, token_number)
     WHERE token_number IS NOT NULL;
+
+-- -----------------------------------------------------------------------------
+-- 9. Staff Accounts (Receptionist / Admin)
+-- -----------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS staff_users (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    name            TEXT NOT NULL,
+    email           TEXT NOT NULL UNIQUE,
+    password_hash   TEXT,
+    role            TEXT NOT NULL CHECK (role IN ('receptionist', 'admin')),
+    is_active       BOOLEAN NOT NULL DEFAULT TRUE,
+    invited_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    accepted_at     TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_staff_users_tenant_role
+    ON staff_users (tenant_id, role);

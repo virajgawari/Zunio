@@ -71,6 +71,10 @@ export interface Tenant {
   escalation_contact_phone?: string | null;
   escalation_contact_email?: string | null;
   continue_chat_on_no_context?: boolean;
+  staff_role?: "owner" | "admin" | "receptionist";
+  staff_user_id?: string | null;
+  staff_name?: string | null;
+  staff_email?: string | null;
 }
 
 export type BusinessType = "services" | "ecommerce" | "restaurant" | "retail" | "other";
@@ -98,6 +102,10 @@ export interface ChatAttachment {
   escalation_contact_phone?: string | null;
   escalation_contact_email?: string | null;
   continue_chat_on_no_context?: boolean;
+  staff_role?: "owner" | "admin" | "receptionist";
+  staff_user_id?: string | null;
+  staff_name?: string | null;
+  staff_email?: string | null;
 }
 
 export interface StructuredAddress {
@@ -127,6 +135,10 @@ export interface ProfileUpdatePayload {
   escalation_contact_phone?: string | null;
   escalation_contact_email?: string | null;
   continue_chat_on_no_context?: boolean;
+  staff_role?: "owner" | "admin" | "receptionist";
+  staff_user_id?: string | null;
+  staff_name?: string | null;
+  staff_email?: string | null;
 }
 
 export interface GeocodePreviewResponse {
@@ -219,12 +231,54 @@ export interface DashboardStats {
   addon_pack_replies?: number;
 }
 
+export type StaffRole = "receptionist" | "admin";
+
+export interface InitialStaffInvite {
+  name: string;
+  email: string;
+  role: StaffRole;
+}
+
+export interface InvitedStaffResult {
+  name: string;
+  email: string;
+  role: StaffRole;
+  invite_url: string;
+  email_sent: boolean;
+}
+
+export interface StaffMember {
+  id: string;
+  tenant_id: string;
+  name: string;
+  email: string;
+  role: StaffRole;
+  is_active: boolean;
+  status: "pending" | "active";
+  invited_at: string;
+  accepted_at: string | null;
+}
+
+export interface StaffInviteResponse {
+  staff: StaffMember;
+  invite_url: string;
+  email_sent: boolean;
+}
+
+export interface InviteInfoResponse {
+  name: string;
+  email: string;
+  role: StaffRole;
+  business_name: string;
+}
+
 export interface AuthTokenResponse {
   access_token: string;
   token_type: string;
   expires_in: number;
   /** Null for the standalone founder admin session. */
   tenant: Tenant | null;
+  invited_staff?: InvitedStaffResult[];
 }
 
 export interface RegisterPayload {
@@ -237,6 +291,7 @@ export interface RegisterPayload {
   password: string;
   working_hours: Record<string, string[]>;
   business_type?: BusinessType;
+  initial_staff?: InitialStaffInvite[];
 }
 
 export interface DashboardOverview {
@@ -721,7 +776,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  login: (payload: { email: string; password: string }) =>
+  login: (payload: { email: string; password: string; portal?: "business" | "desk" }) =>
     request<AuthTokenResponse>("/api/auth/login", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -744,6 +799,42 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+
+  getInviteInfo: (token: string) =>
+    request<InviteInfoResponse>(`/api/auth/invite-info?token=${encodeURIComponent(token)}`),
+
+  acceptInvite: (payload: { token: string; new_password: string }) =>
+    request<{ status: string; email: string; role: StaffRole }>("/api/auth/accept-invite", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  listStaff: (tenantId: string) => request<StaffMember[]>(`/api/staff/${tenantId}`),
+
+  inviteStaff: (tenantId: string, payload: InitialStaffInvite) =>
+    request<StaffInviteResponse>(`/api/staff/${tenantId}`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  resendStaffInvite: (tenantId: string, staffId: string) =>
+    request<{ invite_url: string; email_sent: boolean }>(
+      `/api/staff/${tenantId}/${staffId}/resend-invite`,
+      { method: "POST" },
+    ),
+
+  updateStaff: (
+    tenantId: string,
+    staffId: string,
+    payload: { role?: StaffRole; is_active?: boolean },
+  ) =>
+    request<StaffMember>(`/api/staff/${tenantId}/${staffId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteStaff: (tenantId: string, staffId: string) =>
+    request<void>(`/api/staff/${tenantId}/${staffId}`, { method: "DELETE" }),
 
   logout: () => request<{ status: string }>("/api/auth/logout", { method: "POST" }),
 

@@ -43,6 +43,9 @@ class AuthClaims(BaseModel):
     tenant_id: uuid.UUID | None = None  # None only for the standalone founder admin session
     email: str
     role: Literal["vendor", "admin"] = "vendor"
+    staff_role: Literal["owner", "admin", "receptionist"] = "owner"
+    staff_user_id: uuid.UUID | None = None
+    staff_name: str | None = None
     token_type: Literal["vendor"] = "vendor"
     imp: str | None = None  # admin email when this session is an impersonation
     iat: int
@@ -201,11 +204,14 @@ def create_access_token(
     tenant_id: uuid.UUID | None,
     email: str,
     role: str = "vendor",
+    staff_role: Literal["owner", "admin", "receptionist"] = "owner",
+    staff_user_id: uuid.UUID | None = None,
+    staff_name: str | None = None,
     settings: Settings | None = None,
     expires_minutes: int | None = None,
     impersonated_by: str | None = None,
 ) -> str:
-    """Create an HS256 JWT for an authenticated vendor owner or founder admin."""
+    """Create an HS256 JWT for an authenticated vendor owner, staff member, or founder admin."""
     cfg = settings or get_settings()
     now = datetime.now(UTC)
     ttl = expires_minutes if expires_minutes is not None else cfg.jwt_expire_minutes
@@ -214,11 +220,14 @@ def create_access_token(
     if tenant_id is None:
         if normalized_role != "admin" or impersonated_by:
             raise ValueError("Only a plain admin session may have no tenant.")
-    payload = {
+    payload: dict[str, Any] = {
         "sub": str(tenant_id) if tenant_id else "founder-admin",
         "tenant_id": str(tenant_id) if tenant_id else None,
         "email": email.strip().lower(),
         "role": normalized_role,
+        "staff_role": staff_role,
+        "staff_user_id": str(staff_user_id) if staff_user_id else None,
+        "staff_name": staff_name,
         "token_type": "vendor",
         "iat": int(now.timestamp()),
         "exp": int(exp.timestamp()),
@@ -226,11 +235,15 @@ def create_access_token(
     if impersonated_by:
         # Impersonation sessions are always plain vendor sessions.
         payload["role"] = "vendor"
+        payload["staff_role"] = "owner"
+        payload["staff_user_id"] = None
+        payload["staff_name"] = None
         payload["imp"] = impersonated_by.strip().lower()
     return _jwt_encode(payload, cfg.secret_key)
 
 
 PASSWORD_RESET_TTL_MINUTES = 30
+STAFF_INVITE_TTL_HOURS = 72
 
 
 def _password_fingerprint(password_hash: str | None) -> str:
@@ -297,6 +310,44 @@ def verify_password_reset_token(
         raise ValueError("Not a password reset token")
     if not hmac.compare_digest(str(raw.get("pwh", "")), _password_fingerprint(password_hash)):
         raise ValueError("Reset link already used")
+    return uuid.UUID(str(raw.get("sub")))
+
+
+def create_staff_invite_token(
+    *, staff_user_id: uuid.UUID, password_hash: str | None, settings: Settings | None = None
+) -> str:
+    """Stateless single-use staff invite token bound to the current password hash."""
+    cfg = settings or get_settings()
+    now = datetime.now(UTC)
+    payload = {
+        "sub": str(staff_user_id),
+        "token_type": "staff_invite",
+        "pwh": _password_fingerprint(password_hash),
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(hours=STAFF_INVITE_TTL_HOURS)).timestamp()),
+    }
+    return _jwt_encode(payload, cfg.secret_key)
+
+
+def peek_staff_invite_user_id(token: str, settings: Settings | None = None) -> uuid.UUID:
+    """Validate signature/expiry/type and return the staff_user_id."""
+    cfg = settings or get_settings()
+    raw = _jwt_decode(token, cfg.secret_key)
+    if raw.get("token_type") != "staff_invite":
+        raise ValueError("Not a staff invite token")
+    return uuid.UUID(str(raw.get("sub")))
+
+
+def verify_staff_invite_token(
+    token: str, password_hash: str | None, settings: Settings | None = None
+) -> uuid.UUID:
+    """Return staff_user_id if invite token is valid and still matches the current password hash."""
+    cfg = settings or get_settings()
+    raw = _jwt_decode(token, cfg.secret_key)
+    if raw.get("token_type") != "staff_invite":
+        raise ValueError("Not a staff invite token")
+    if not hmac.compare_digest(str(raw.get("pwh", "")), _password_fingerprint(password_hash)):
+        raise ValueError("Invite link already used")
     return uuid.UUID(str(raw.get("sub")))
 
 
@@ -395,16 +446,12 @@ async def require_authenticated_vendor(
     return claims
 
 
-async def require_tenant_owner(
+async def require_tenant_member(
     tenant_id: uuid.UUID,
     claims: AuthClaims | None = Depends(get_optional_claims),
     settings: Settings = Depends(get_settings),
 ) -> AuthClaims | None:
-    """Enforce tenant-scoped RBAC to prevent cross-tenant IDOR.
-
-    - If a JWT is present, it MUST belong to `tenant_id` (or have role == 'admin'), else 403.
-    - If no JWT is present and `settings.is_auth_enforced` is True, raises 401.
-    """
+    """Enforce tenant-scoped RBAC for all tenant staff roles (owner, admin, receptionist)."""
     if claims is None:
         if settings.is_auth_enforced:
             raise HTTPException(
@@ -421,6 +468,21 @@ async def require_tenant_owner(
         status_code=status.HTTP_403_FORBIDDEN,
         detail="Forbidden: token does not have access to this tenant.",
     )
+
+
+async def require_tenant_owner(
+    tenant_id: uuid.UUID,
+    claims: AuthClaims | None = Depends(get_optional_claims),
+    settings: Settings = Depends(get_settings),
+) -> AuthClaims | None:
+    """Enforce tenant-scoped RBAC for owners/admins; blocks receptionist-only accounts."""
+    checked = await require_tenant_member(tenant_id, claims=claims, settings=settings)
+    if checked is not None and checked.staff_role == "receptionist":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: receptionist accounts can only access the Reception Desk.",
+        )
+    return checked
 
 
 async def require_founder_admin(

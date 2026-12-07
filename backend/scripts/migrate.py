@@ -40,6 +40,7 @@ EXPECTED_TABLES: tuple[str, ...] = (
     "products",
     "crawl_jobs",
     "crawl_pages",
+    "staff_users",
 )
 EXPECTED_INDEXES: tuple[str, ...] = (
     "idx_knowledge_chunks_embedding_hnsw",

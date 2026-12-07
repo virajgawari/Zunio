@@ -166,6 +166,10 @@ class TenantResponse(BaseModel):
     escalation_contact_phone: str | None = None
     escalation_contact_email: str | None = None
     continue_chat_on_no_context: bool = True
+    staff_role: str = "owner"
+    staff_user_id: uuid.UUID | None = None
+    staff_name: str | None = None
+    staff_email: str | None = None
 
 
 class StructuredAddress(BaseModel):

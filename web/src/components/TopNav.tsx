@@ -24,8 +24,11 @@ function BrandMark() {
 
 const AUTH_NAV_ITEMS = [
   { href: "/dashboard", label: "Inbox & Bookings", mobileLabel: "Inbox" },
-  { href: "/desk", label: "Reception Desk", mobileLabel: "Desk" },
   { href: "/onboarding", label: "Business Setup", mobileLabel: "Setup" },
+];
+
+const RECEPTIONIST_NAV_ITEMS = [
+  { href: "/desk", label: "Reception Desk", mobileLabel: "Desk" },
 ];
 
 const PUBLIC_NAV_ITEMS = [
@@ -50,7 +53,8 @@ export function TopNav() {
     pathname === "/login" ||
     pathname.startsWith("/login/") ||
     pathname === "/forgot-password" ||
-    pathname === "/reset-password"
+    pathname === "/reset-password" ||
+    pathname === "/accept-invite"
   ) {
     return null;
   }
@@ -62,7 +66,11 @@ function TopNavBar({ pathname }: { pathname: string }) {
   // Pages that need a session redirect on their own; the nav only reflects it.
   const { tenant, loading, logout } = useSession({ required: false });
   const reduce = useReducedMotion();
-  const navItems = tenant ? AUTH_NAV_ITEMS : PUBLIC_NAV_ITEMS;
+  const navItems = tenant
+    ? tenant.staff_role === "receptionist"
+      ? RECEPTIONIST_NAV_ITEMS
+      : AUTH_NAV_ITEMS
+    : PUBLIC_NAV_ITEMS;
 
   const isActive = (href: string) =>
     href === "/"

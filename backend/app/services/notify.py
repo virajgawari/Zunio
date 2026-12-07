@@ -115,6 +115,39 @@ def build_password_reset_email(*, tenant: Tenant, reset_url: str) -> OwnerEmail:
     )
 
 
+def build_staff_invite_email(
+    *,
+    tenant: Tenant,
+    staff_name: str,
+    staff_email: str,
+    staff_role: str,
+    invite_url: str,
+) -> OwnerEmail:
+    role_label = "Receptionist" if staff_role == "receptionist" else "Admin"
+    portal_note = (
+        "You will use this account to sign in to ZeroLeak Desk (/desk)."
+        if staff_role == "receptionist"
+        else "You will use this account to sign in to the Business Dashboard (/dashboard)."
+    )
+    lines = [
+        f"Hi {staff_name or 'there'},",
+        "",
+        f"{tenant.business_name} invited you to join ZeroLeak as a {role_label}.",
+        portal_note,
+        "",
+        "Open this link to set your password and activate your account (valid for 72 hours, works once):",
+        "",
+        invite_url,
+        "",
+        "If you weren't expecting this invitation, you can safely ignore this email.",
+    ]
+    return OwnerEmail(
+        to=staff_email,
+        subject=f"You're invited to {tenant.business_name} on ZeroLeak ({role_label})",
+        body="\n".join(lines),
+    )
+
+
 async def send_owner_email(
     email: OwnerEmail,
     *,

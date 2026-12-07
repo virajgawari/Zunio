@@ -32,28 +32,40 @@ function LoginForm() {
   }, []);
 
   const rawNext = params.get("next");
-  const next = inReceptionApp ? "/desk" : safeNext(rawNext);
-  const { tenant, loading: sessionLoading, refresh } = useSession({ required: false });
+  const isDeskLogin =
+    inReceptionApp || rawNext === "/desk" || Boolean(rawNext?.startsWith("/desk/"));
+  const next = isDeskLogin ? "/desk" : safeNext(rawNext);
+  const { tenant, loading: sessionLoading, refresh, logout } = useSession({ required: false });
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const isReceptionistUser = tenant?.staff_role === "receptionist";
+  const roleMismatch =
+    !sessionLoading &&
+    Boolean(tenant) &&
+    ((isDeskLogin && !isReceptionistUser) || (!isDeskLogin && isReceptionistUser));
+
   useEffect(() => {
-    if (!sessionLoading && tenant) {
-      router.replace(next);
-    }
-  }, [sessionLoading, tenant, router, next]);
+    if (sessionLoading || !tenant || roleMismatch) return;
+    router.replace(isReceptionistUser ? "/desk" : next);
+  }, [sessionLoading, tenant, roleMismatch, isReceptionistUser, router, next]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      await api.login({ email: email.trim(), password });
+      const res = await api.login({
+        email: email.trim(),
+        password,
+        portal: isDeskLogin ? "desk" : "business",
+      });
       await refresh();
-      router.replace(next);
+      const target = res.tenant?.staff_role === "receptionist" ? "/desk" : next;
+      router.replace(target);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setError("Wrong email or password.");
@@ -97,9 +109,45 @@ function LoginForm() {
 
       <section className="card-elevated rounded-3xl p-6 sm:p-8">
         <h1 className="font-display text-xl font-semibold tracking-tight text-[#1F1C18]">
-          Log in to your business
+          {isDeskLogin ? "Receptionist Sign-In" : "Log in to your business"}
         </h1>
-        <p className="mt-1 text-sm text-[#6B645C]">See your customer inbox, bookings and prices.</p>
+        <p className="mt-1 text-sm text-[#6B645C]">
+          {isDeskLogin
+            ? "Sign in with your receptionist account to manage the live queue."
+            : "See your customer inbox, bookings and prices."}
+        </p>
+
+        {roleMismatch && (
+          <div className="mt-5 rounded-2xl border border-[#F5C2B4] bg-[#FDF2EE] p-4 text-sm text-[#9A3412]">
+            <p className="font-semibold">
+              {isDeskLogin
+                ? "You're signed in as a business owner/admin."
+                : "You're signed in with a receptionist account."}
+            </p>
+            <p className="mt-1 text-xs">
+              {isDeskLogin
+                ? "ZeroLeak Desk requires a Receptionist account. Sign out to switch accounts, or open your Business Dashboard."
+                : "Receptionist accounts only have access to ZeroLeak Desk."}
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void logout()}
+                className="rounded-full bg-[#1B4332] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#143326]"
+              >
+                Sign out &amp; switch account
+              </button>
+              {!inReceptionApp && (
+                <Link
+                  href={isReceptionistUser ? "/desk" : "/dashboard"}
+                  className="rounded-full border border-[#E2D9CE] bg-white px-4 py-1.5 text-xs font-semibold text-[#1F1C18] hover:bg-[#FAF8F5]"
+                >
+                  {isReceptionistUser ? "Open Reception Desk" : "Open Dashboard"}
+                </Link>
+              )}
+            </div>
+          </div>
+        )}
 
         <AnimatePresence>
         {error && (
@@ -119,7 +167,7 @@ function LoginForm() {
         <form onSubmit={handleSubmit} className="mt-5 space-y-4">
           <div>
             <label htmlFor="login-email" className="block text-xs font-medium text-[#3D3832]">
-              Owner email
+              {isDeskLogin ? "Receptionist email" : "Owner or admin email"}
             </label>
             <input
               id="login-email"
@@ -131,7 +179,7 @@ function LoginForm() {
                 setEmail(e.target.value);
                 if (error) setError(null);
               }}
-              placeholder="ananya@smilecare.in"
+              placeholder={isDeskLogin ? "reception@smilecare.in" : "ananya@smilecare.in"}
               className={inputClass}
             />
           </div>

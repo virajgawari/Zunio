@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { QrReceptionKit } from "@/components/QrReceptionKit";
@@ -14,9 +15,12 @@ import {
   api,
   ApiError,
   type BusinessType,
+  type InitialStaffInvite,
+  type InvitedStaffResult,
   type KnowledgeChunkSummary,
   type ServiceDuration,
   type ServiceIntakeRule,
+  type StaffRole,
   type Tenant,
 } from "@/lib/api";
 
@@ -175,9 +179,13 @@ function Collapsible({
 }
 
 export default function OnboardingPage() {
+  const router = useRouter();
   const reduce = useReducedMotion();
   const [step, setStep] = useState<number>(1);
   const [authChecking, setAuthChecking] = useState(true);
+  const [initialStaff, setInitialStaff] = useState<InitialStaffInvite[]>([]);
+  const [invitedStaffResults, setInvitedStaffResults] = useState<InvitedStaffResult[]>([]);
+  const [copiedInviteIdx, setCopiedInviteIdx] = useState<number | null>(null);
   const [productsRefresh, setProductsRefresh] = useState(0);
   const [servicesDirty, setServicesDirty] = useState(false);
   const [intakeDirty, setIntakeDirty] = useState(false);
@@ -245,6 +253,10 @@ export default function OnboardingPage() {
       .me()
       .then((me) => {
         if (cancelled) return;
+        if (me.staff_role === "receptionist") {
+          router.replace("/desk");
+          return;
+        }
         setActiveTenant(me);
         setStep(2);
         if (me.role === "admin") {
@@ -344,7 +356,10 @@ export default function OnboardingPage() {
       for (const day of Object.keys(DEFAULT_HOURS)) {
         hours[day] = [openTime, closeTime];
       }
-      const { tenant: created } = await api.register({
+      const validStaff = initialStaff
+        .map((s) => ({ ...s, name: s.name.trim(), email: s.email.trim().toLowerCase() }))
+        .filter((s) => s.name.length >= 2 && s.email.includes("@"));
+      const { tenant: created, invited_staff } = await api.register({
         business_name: businessName,
         business_category: category,
         business_type: businessType,
@@ -354,9 +369,12 @@ export default function OnboardingPage() {
         owner_whatsapp_phone: ownerPhone,
         password,
         working_hours: hours,
+        initial_staff: validStaff,
       });
       setPassword("");
       setConfirmPassword("");
+      setInitialStaff([]);
+      setInvitedStaffResults(invited_staff ?? []);
       setActiveTenant(created);
       setExistingTenants((prev) => [created, ...prev]);
       setNotice(`Workspace created for ${created.business_name} (7-day trial, Draft Mode).`);
@@ -925,6 +943,87 @@ export default function OnboardingPage() {
                 <dd className="mt-0.5 font-medium text-[#1F1C18]">{activeTenant.timezone}</dd>
               </div>
             </dl>
+            <div className="border-t border-[#EFEAE2] pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-medium text-[#3D3832]">
+                    Team accounts (optional)
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[#6B645C]">
+                    Invite a receptionist for ZeroLeak Desk or an admin for the Dashboard. We&apos;ll send each person an email invite link to set their own password.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setInitialStaff((prev) =>
+                      prev.length >= 10 ? prev : [...prev, { name: "", email: "", role: "receptionist" }],
+                    )
+                  }
+                  className="rounded-full border border-[#E2D9CE] bg-white px-3 py-1 text-xs font-semibold text-[#1B4332] hover:bg-[#FAF8F5]"
+                >
+                  + Add team member
+                </button>
+              </div>
+              {initialStaff.length > 0 && (
+                <div className="mt-3 space-y-2.5">
+                  {initialStaff.map((member, idx) => (
+                    <div
+                      key={idx}
+                      className="grid gap-2 rounded-2xl border border-[#EFEAE2] bg-[#FAF8F5] p-3 sm:grid-cols-[1fr_1.2fr_140px_auto]"
+                    >
+                      <input
+                        type="text"
+                        placeholder="Staff name"
+                        value={member.name}
+                        onChange={(e) =>
+                          setInitialStaff((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, name: e.target.value } : row)),
+                          )
+                        }
+                        className="rounded-xl border border-[#E2D9CE] bg-white px-3 py-2 text-xs text-[#1F1C18] focus:border-[#1B4332] focus:outline-none"
+                      />
+                      <input
+                        type="email"
+                        placeholder="staff@clinic.in"
+                        value={member.email}
+                        onChange={(e) =>
+                          setInitialStaff((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, email: e.target.value } : row)),
+                          )
+                        }
+                        className="rounded-xl border border-[#E2D9CE] bg-white px-3 py-2 text-xs text-[#1F1C18] focus:border-[#1B4332] focus:outline-none"
+                      />
+                      <select
+                        value={member.role}
+                        aria-label="Staff role"
+                        onChange={(e) =>
+                          setInitialStaff((prev) =>
+                            prev.map((row, i) =>
+                              i === idx ? { ...row, role: e.target.value as StaffRole } : row,
+                            ),
+                          )
+                        }
+                        className="rounded-xl border border-[#E2D9CE] bg-white px-2.5 py-2 text-xs text-[#1F1C18] focus:border-[#1B4332] focus:outline-none"
+                      >
+                        <option value="receptionist">Receptionist</option>
+                        <option value="admin">Admin</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setInitialStaff((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="rounded-xl px-2.5 py-2 text-xs font-medium text-[#9A3412] hover:bg-[#FDF2EE]"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <div className="flex justify-end pt-2">
               <button
                 type="button"
@@ -1089,6 +1188,87 @@ export default function OnboardingPage() {
               </div>
             </div>
 
+            <div className="border-t border-[#EFEAE2] pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-medium text-[#3D3832]">
+                    Team accounts (optional)
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[#6B645C]">
+                    Invite a receptionist for ZeroLeak Desk or an admin for the Dashboard. We&apos;ll send each person an email invite link to set their own password.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setInitialStaff((prev) =>
+                      prev.length >= 10 ? prev : [...prev, { name: "", email: "", role: "receptionist" }],
+                    )
+                  }
+                  className="rounded-full border border-[#E2D9CE] bg-white px-3 py-1 text-xs font-semibold text-[#1B4332] hover:bg-[#FAF8F5]"
+                >
+                  + Add team member
+                </button>
+              </div>
+              {initialStaff.length > 0 && (
+                <div className="mt-3 space-y-2.5">
+                  {initialStaff.map((member, idx) => (
+                    <div
+                      key={idx}
+                      className="grid gap-2 rounded-2xl border border-[#EFEAE2] bg-[#FAF8F5] p-3 sm:grid-cols-[1fr_1.2fr_140px_auto]"
+                    >
+                      <input
+                        type="text"
+                        placeholder="Staff name"
+                        value={member.name}
+                        onChange={(e) =>
+                          setInitialStaff((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, name: e.target.value } : row)),
+                          )
+                        }
+                        className="rounded-xl border border-[#E2D9CE] bg-white px-3 py-2 text-xs text-[#1F1C18] focus:border-[#1B4332] focus:outline-none"
+                      />
+                      <input
+                        type="email"
+                        placeholder="staff@clinic.in"
+                        value={member.email}
+                        onChange={(e) =>
+                          setInitialStaff((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, email: e.target.value } : row)),
+                          )
+                        }
+                        className="rounded-xl border border-[#E2D9CE] bg-white px-3 py-2 text-xs text-[#1F1C18] focus:border-[#1B4332] focus:outline-none"
+                      />
+                      <select
+                        value={member.role}
+                        aria-label="Staff role"
+                        onChange={(e) =>
+                          setInitialStaff((prev) =>
+                            prev.map((row, i) =>
+                              i === idx ? { ...row, role: e.target.value as StaffRole } : row,
+                            ),
+                          )
+                        }
+                        className="rounded-xl border border-[#E2D9CE] bg-white px-2.5 py-2 text-xs text-[#1F1C18] focus:border-[#1B4332] focus:outline-none"
+                      >
+                        <option value="receptionist">Receptionist</option>
+                        <option value="admin">Admin</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setInitialStaff((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="rounded-xl px-2.5 py-2 text-xs font-medium text-[#9A3412] hover:bg-[#FDF2EE]"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <div className="flex justify-end pt-2">
               <button
                 type="submit"
@@ -1104,6 +1284,50 @@ export default function OnboardingPage() {
         {/* STEP 2 */}
         {step === 2 && activeTenant && (
           <div className="space-y-6">
+            {invitedStaffResults.length > 0 && (
+              <div className="rounded-2xl border border-[#BFD8C8] bg-[#F0F7F3] p-4 text-xs text-[#1B4332]">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-semibold">Team invite links created</p>
+                  <button
+                    type="button"
+                    onClick={() => setInvitedStaffResults([])}
+                    className="text-[11px] font-medium underline"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+                <p className="mt-1 text-[#2D6A4F]">
+                  Share these single-use links with your team if they don&apos;t see the invite email yet:
+                </p>
+                <div className="mt-2.5 space-y-2">
+                  {invitedStaffResults.map((item, idx) => (
+                    <div
+                      key={item.email}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-[#1F1C18]"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-semibold">{item.name}</span>{" "}
+                        <span className="text-[#6B645C]">({item.email} · {item.role})</span>
+                        <span className="ml-2 text-[11px] text-[#2D6A4F]">
+                          {item.email_sent ? "Email sent" : "Copy link"}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(item.invite_url);
+                          setCopiedInviteIdx(idx);
+                          setTimeout(() => setCopiedInviteIdx(null), 2000);
+                        }}
+                        className="rounded-lg border border-[#E2D9CE] px-2.5 py-1 text-[11px] font-semibold text-[#1B4332] hover:bg-[#FAF8F5]"
+                      >
+                        {copiedInviteIdx === idx ? "Copied!" : "Copy invite link"}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             <div>
               <h2 className="text-base font-semibold text-[#1F1C18]">
                 Teach your AI about your business

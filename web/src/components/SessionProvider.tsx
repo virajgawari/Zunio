@@ -34,7 +34,8 @@ function isPublicNoSessionProbePath(pathname: string): boolean {
     pathname === "/login" ||
     pathname.startsWith("/login/") ||
     pathname === "/forgot-password" ||
-    pathname === "/reset-password"
+    pathname === "/reset-password" ||
+    pathname === "/accept-invite"
   );
 }
 

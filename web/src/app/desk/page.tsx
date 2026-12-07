@@ -54,6 +54,10 @@ export default function ReceptionistDeskPage() {
       router.replace(loginHref("/desk"));
       return;
     }
+    if (tenant.staff_role && tenant.staff_role !== "receptionist") {
+      setLoading(false);
+      return;
+    }
     setTenantId((prev) => prev || tenant.id);
     setTenants((prev) => (prev.length ? prev : [tenant]));
     let active = true;
@@ -285,6 +289,37 @@ export default function ReceptionistDeskPage() {
     );
   }
 
+  if (!sessionLoading && tenant && tenant.staff_role && tenant.staff_role !== "receptionist") {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-[#FAF9F6] px-4">
+        <div className="w-full max-w-sm rounded-2xl border border-[#F2C6B8] bg-white p-6 text-center shadow-2xs">
+          <p className="text-sm font-semibold text-[#1F1C18]">Receptionist Account Required</p>
+          <p className="mt-1.5 text-xs text-[#6B645C]">
+            You&apos;re signed in as a business {tenant.staff_role}. ZeroLeak Desk only allows
+            Receptionist accounts.
+          </p>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="rounded-xl bg-[#1B4332] px-4 py-2 text-xs font-semibold text-white hover:bg-[#143326]"
+            >
+              Sign out &amp; switch account
+            </button>
+            {!inReceptionApp && (
+              <Link
+                href="/dashboard"
+                className="rounded-xl border border-[#E2D9CE] bg-white px-4 py-2 text-xs font-medium text-[#575049] hover:bg-[#FAF8F5]"
+              >
+                Open Dashboard
+              </Link>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!loading && !snap && error) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-[#FAF9F6] px-4">
@@ -325,6 +360,11 @@ export default function ReceptionistDeskPage() {
               <h1 className="font-display text-lg font-semibold leading-tight text-[#1F1C18]">
                 {snap?.business_name ?? "Front Desk"}
               </h1>
+              {(tenant?.staff_name || tenant?.staff_email) && (
+                <p className="text-[11px] text-[#6B645C]">
+                  {tenant.staff_name ?? tenant.staff_email}
+                </p>
+              )}
             </div>
           </div>
 

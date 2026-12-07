@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dashboard import _get_tenant_or_404
-from app.core.auth import AuthClaims, require_tenant_owner
+from app.core.auth import AuthClaims, require_tenant_member
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.models import QueueToken, QueueTokenStatus, Tenant
@@ -248,7 +248,7 @@ async def get_desk_queue(
     queue_date: date | None = Query(default=None),
     session_key: str | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
-    _auth: AuthClaims | None = Depends(require_tenant_owner),
+    _auth: AuthClaims | None = Depends(require_tenant_member),
 ) -> QueueSnapshotResponse:
     tenant = await _get_tenant_or_404(db, tenant_id)
     snap = await get_queue_snapshot(db, tenant, queue_date=queue_date, session_key=session_key)
@@ -260,7 +260,7 @@ async def update_desk_config(
     tenant_id: uuid.UUID,
     payload: QueueConfigPatchRequest,
     db: AsyncSession = Depends(get_db),
-    _auth: AuthClaims | None = Depends(require_tenant_owner),
+    _auth: AuthClaims | None = Depends(require_tenant_member),
 ) -> QueueSnapshotResponse:
     tenant = await _get_tenant_or_404(db, tenant_id)
     if payload.booking_mode is not None:
@@ -284,7 +284,7 @@ async def approve_desk_token(
     tenant_id: uuid.UUID,
     token_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
-    _auth: AuthClaims | None = Depends(require_tenant_owner),
+    _auth: AuthClaims | None = Depends(require_tenant_member),
 ) -> QueueApproveResponse:
     tenant = await _get_tenant_or_404(db, tenant_id)
     settings = get_settings()
@@ -305,7 +305,7 @@ async def reject_desk_token(
     tenant_id: uuid.UUID,
     token_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
-    _auth: AuthClaims | None = Depends(require_tenant_owner),
+    _auth: AuthClaims | None = Depends(require_tenant_member),
 ) -> QueueTokenItem:
     tenant = await _get_tenant_or_404(db, tenant_id)
     try:
@@ -321,7 +321,7 @@ async def skip_desk_token(
     tenant_id: uuid.UUID,
     token_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
-    _auth: AuthClaims | None = Depends(require_tenant_owner),
+    _auth: AuthClaims | None = Depends(require_tenant_member),
 ) -> QueueTokenItem:
     tenant = await _get_tenant_or_404(db, tenant_id)
     try:
@@ -341,7 +341,7 @@ async def create_desk_walkin(
     tenant_id: uuid.UUID,
     payload: QueueWalkinRequest,
     db: AsyncSession = Depends(get_db),
-    _auth: AuthClaims | None = Depends(require_tenant_owner),
+    _auth: AuthClaims | None = Depends(require_tenant_member),
 ) -> QueueWalkinResponse:
     tenant = await _get_tenant_or_404(db, tenant_id)
     phone = normalize_phone(payload.customer_phone)
@@ -370,7 +370,7 @@ async def advance_desk_queue(
     tenant_id: uuid.UUID,
     payload: QueueNextRequest | None = None,
     db: AsyncSession = Depends(get_db),
-    _auth: AuthClaims | None = Depends(require_tenant_owner),
+    _auth: AuthClaims | None = Depends(require_tenant_member),
 ) -> QueueNextResponse:
     tenant = await _get_tenant_or_404(db, tenant_id)
     settings = get_settings()

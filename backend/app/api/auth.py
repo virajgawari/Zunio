@@ -8,12 +8,15 @@ import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
+from typing import Literal
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.onboarding import TenantResponse, serialize_tenant
+from app.api.staff import build_invite_url, queue_staff_invite_email
 from app.core.auth import (
     ADMIN_RETURN_COOKIE_NAME,
     ADMIN_SESSION_MINUTES,
@@ -27,14 +30,16 @@ from app.core.auth import (
     ensure_unique_slug,
     hash_password_async,
     peek_password_reset_tenant_id,
+    peek_staff_invite_user_id,
     require_authenticated_vendor,
     verify_dummy_password_async,
     verify_password_async,
     verify_password_reset_token,
+    verify_staff_invite_token,
 )
 from app.core.config import Settings, get_settings
 from app.core.db import get_db
-from app.core.models import AutomationMode, PlanStatus, Tenant
+from app.core.models import AutomationMode, PlanStatus, StaffUser, Tenant
 from app.core.rate_limit import extract_client_ip, rate_limiter
 from app.services.billing import (
     FOUNDER_UNLIMITED_SUBSCRIPTION_ID,
@@ -76,6 +81,20 @@ public_session_router = APIRouter(prefix="/api/public", tags=["public-session"])
 # ---------------------------------------------------------------------------
 
 
+class InitialStaffInvite(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    email: str = Field(min_length=5, max_length=255)
+    role: Literal["receptionist", "admin"] = "receptionist"
+
+
+class InvitedStaffResult(BaseModel):
+    name: str
+    email: str
+    role: Literal["receptionist", "admin"]
+    invite_url: str
+    email_sent: bool
+
+
 class RegisterRequest(BaseModel):
     business_name: str = Field(min_length=2, max_length=160)
     business_category: str = Field(default="clinic", max_length=64)
@@ -91,11 +110,25 @@ class RegisterRequest(BaseModel):
     plan_tier: str = Field(default="starter", max_length=32)
     business_type: str = Field(default="services", max_length=32)
     invite_code: str | None = Field(default=None, max_length=64)
+    initial_staff: list[InitialStaffInvite] = Field(default_factory=list, max_length=10)
 
 
 class LoginRequest(BaseModel):
     email: str = Field(min_length=5, max_length=255)
     password: str = Field(min_length=1, max_length=128)
+    portal: Literal["business", "desk"] | None = None
+
+
+class AcceptInviteRequest(BaseModel):
+    token: str = Field(min_length=10, max_length=2048)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class InviteInfoResponse(BaseModel):
+    name: str
+    email: str
+    role: Literal["receptionist", "admin"]
+    business_name: str
 
 
 class ForgotPasswordRequest(BaseModel):
@@ -115,6 +148,7 @@ class AuthTokenResponse(BaseModel):
     token_type: str = "bearer"
     expires_in: int
     tenant: TenantResponse | None = None
+    invited_staff: list[InvitedStaffResult] = Field(default_factory=list)
 
 
 class VisitorSessionRequest(BaseModel):
@@ -156,6 +190,7 @@ async def register_vendor(
     payload: RegisterRequest,
     request: Request,
     response: Response,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> AuthTokenResponse:
@@ -184,6 +219,12 @@ async def register_vendor(
 
     existing = await db.execute(select(Tenant).where(Tenant.owner_email == normalized_email))
     if existing.scalar_one_or_none() is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists.",
+        )
+    existing_staff = await db.execute(select(StaffUser.id).where(StaffUser.email == normalized_email))
+    if existing_staff.scalar_one_or_none() is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="An account with this email already exists.",
@@ -225,17 +266,81 @@ async def register_vendor(
     await db.commit()
     await db.refresh(tenant)
 
+    invited_staff: list[InvitedStaffResult] = []
+    if payload.initial_staff:
+        seen_emails: set[str] = {normalized_email}
+        created_staff: list[StaffUser] = []
+        for item in payload.initial_staff:
+            staff_email = item.email.strip().lower()
+            if (
+                not staff_email
+                or staff_email in seen_emails
+                or "@" not in staff_email
+                or "." not in staff_email.split("@")[-1]
+            ):
+                continue
+            seen_emails.add(staff_email)
+            dup_owner = await db.execute(select(Tenant.id).where(Tenant.owner_email == staff_email))
+            dup_staff = await db.execute(select(StaffUser.id).where(StaffUser.email == staff_email))
+            if dup_owner.scalar_one_or_none() is not None or dup_staff.scalar_one_or_none() is not None:
+                continue
+            staff_row = StaffUser(
+                id=uuid.uuid4(),
+                tenant_id=tenant.id,
+                name=item.name.strip(),
+                email=staff_email,
+                password_hash=None,
+                role=item.role,
+                is_active=True,
+            )
+            db.add(staff_row)
+            created_staff.append(staff_row)
+        if created_staff:
+            await db.commit()
+            for staff_row in created_staff:
+                await db.refresh(staff_row)
+                invite_url = build_invite_url(staff_row, settings)
+                email_sent = queue_staff_invite_email(
+                    background_tasks=background_tasks,
+                    tenant=tenant,
+                    staff=staff_row,
+                    invite_url=invite_url,
+                    settings=settings,
+                )
+                role_val: Literal["receptionist", "admin"] = (
+                    "admin" if staff_row.role == "admin" else "receptionist"
+                )
+                invited_staff.append(
+                    InvitedStaffResult(
+                        name=staff_row.name,
+                        email=staff_row.email,
+                        role=role_val,
+                        invite_url=invite_url,
+                        email_sent=email_sent,
+                    )
+                )
+
     token = create_access_token(
         tenant_id=tenant.id,
         email=tenant.owner_email,
         role=tenant.role,
+        staff_role="owner",
+        staff_name=tenant.owner_name,
         settings=settings,
     )
     _set_session_cookie(response, token, settings)
+    tenant_data = serialize_tenant(tenant).model_copy(
+        update={
+            "staff_role": "owner",
+            "staff_name": tenant.owner_name,
+            "staff_email": tenant.owner_email,
+        }
+    )
     return AuthTokenResponse(
         access_token=token,
         expires_in=settings.jwt_expire_minutes * 60,
-        tenant=serialize_tenant(tenant),
+        tenant=tenant_data,
+        invited_staff=invited_staff,
     )
 
 
@@ -247,7 +352,7 @@ async def login_vendor(
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> AuthTokenResponse:
-    """Authenticate an existing tenant owner and issue JWT + HTTP-only cookie."""
+    """Authenticate a tenant owner or staff user and issue JWT + HTTP-only cookie."""
     allowed, retry_after = rate_limiter.check(
         f"login-ip:{extract_client_ip(request, settings=settings)}", limit=10, window_seconds=900.0
     )
@@ -260,40 +365,104 @@ async def login_vendor(
     normalized_email = payload.email.strip().lower()
     result = await db.execute(select(Tenant).where(Tenant.owner_email == normalized_email))
     tenant = result.scalar_one_or_none()
-    if tenant is None:
-        await verify_dummy_password_async(payload.password)
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    if not await verify_password_async(payload.password, tenant.owner_password_hash):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
 
-    if _is_unlimited_tester_credentials(normalized_email, payload.password) and (
-        not is_unlimited_account(tenant)
-        or tenant.plan_status != PlanStatus.ACTIVE
-        or tenant.plan_tier != "business"
-    ):
-        _grant_unlimited_plan(tenant)
-        await db.commit()
-        await db.refresh(tenant)
+    staff_role: Literal["owner", "admin", "receptionist"] = "owner"
+    staff_user_id: uuid.UUID | None = None
+    staff_name: str | None = None
+    login_email = normalized_email
+
+    if tenant is not None:
+        if not await verify_password_async(payload.password, tenant.owner_password_hash):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid email or password.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        staff_name = tenant.owner_name
+        login_email = tenant.owner_email
+        if _is_unlimited_tester_credentials(normalized_email, payload.password) and (
+            not is_unlimited_account(tenant)
+            or tenant.plan_status != PlanStatus.ACTIVE
+            or tenant.plan_tier != "business"
+        ):
+            _grant_unlimited_plan(tenant)
+            await db.commit()
+            await db.refresh(tenant)
+    else:
+        staff_res = await db.execute(select(StaffUser).where(StaffUser.email == normalized_email))
+        staff = staff_res.scalar_one_or_none()
+        if staff is None:
+            await verify_dummy_password_async(payload.password)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid email or password.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if not staff.is_active:
+            await verify_dummy_password_async(payload.password)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="This staff account has been deactivated.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if not staff.password_hash:
+            await verify_dummy_password_async(payload.password)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Please accept your email invite first to set your password.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if not await verify_password_async(payload.password, staff.password_hash):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid email or password.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        tenant = await db.get(Tenant, staff.tenant_id)
+        if tenant is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid email or password.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        staff_role = "admin" if staff.role == "admin" else "receptionist"
+        staff_user_id = staff.id
+        staff_name = staff.name
+        login_email = staff.email
+
+    if payload.portal == "desk" and staff_role != "receptionist":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Please sign in with a Receptionist account. Business owner and admin accounts use the Business Dashboard.",
+        )
+    if payload.portal == "business" and staff_role == "receptionist":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Receptionist accounts can only sign in to ZeroLeak Desk (/desk).",
+        )
 
     token = create_access_token(
         tenant_id=tenant.id,
-        email=tenant.owner_email,
+        email=login_email,
         role=tenant.role or "vendor",
+        staff_role=staff_role,
+        staff_user_id=staff_user_id,
+        staff_name=staff_name,
         settings=settings,
     )
     _set_session_cookie(response, token, settings)
+    tenant_data = serialize_tenant(tenant).model_copy(
+        update={
+            "staff_role": staff_role,
+            "staff_user_id": staff_user_id,
+            "staff_name": staff_name,
+            "staff_email": login_email,
+        }
+    )
     return AuthTokenResponse(
         access_token=token,
         expires_in=settings.jwt_expire_minutes * 60,
-        tenant=serialize_tenant(tenant),
+        tenant=tenant_data,
     )
 
 
@@ -421,6 +590,82 @@ async def reset_password(
     return {"status": "password_updated"}
 
 
+@router.get("/invite-info", response_model=InviteInfoResponse)
+async def get_staff_invite_info(
+    token: str = Query(..., min_length=10, max_length=2048),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> InviteInfoResponse:
+    """Validate a staff invite token and return the invited user's display details."""
+    invalid = HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="This invite link is invalid or has expired.",
+    )
+    try:
+        staff_user_id = peek_staff_invite_user_id(token, settings)
+    except ValueError:
+        raise invalid from None
+    staff = await db.get(StaffUser, staff_user_id)
+    if staff is None or not staff.is_active:
+        raise invalid
+    try:
+        verify_staff_invite_token(token, staff.password_hash, settings)
+    except ValueError:
+        raise invalid from None
+    tenant = await db.get(Tenant, staff.tenant_id)
+    if tenant is None:
+        raise invalid
+    role_val: Literal["receptionist", "admin"] = (
+        "admin" if staff.role == "admin" else "receptionist"
+    )
+    return InviteInfoResponse(
+        name=staff.name,
+        email=staff.email,
+        role=role_val,
+        business_name=tenant.business_name,
+    )
+
+
+@router.post("/accept-invite")
+async def accept_staff_invite(
+    payload: AcceptInviteRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, str]:
+    """Activate a staff account by setting its password via a single-use invite token."""
+    allowed, retry_after = rate_limiter.check(
+        f"accept-invite-ip:{extract_client_ip(request, settings=settings)}",
+        limit=10,
+        window_seconds=3600.0,
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many attempts. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+    invalid = HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="This invite link is invalid or has expired.",
+    )
+    try:
+        staff_user_id = peek_staff_invite_user_id(payload.token, settings)
+    except ValueError:
+        raise invalid from None
+    staff = await db.get(StaffUser, staff_user_id)
+    if staff is None or not staff.is_active:
+        raise invalid
+    try:
+        verify_staff_invite_token(payload.token, staff.password_hash, settings)
+    except ValueError:
+        raise invalid from None
+    staff.password_hash = await hash_password_async(payload.new_password)
+    staff.accepted_at = datetime.now(UTC)
+    await db.commit()
+    return {"status": "accepted", "email": staff.email, "role": staff.role}
+
+
 @router.post("/logout")
 async def logout_vendor(response: Response) -> dict[str, str]:
     """Clear the HTTP-only vendor and admin-return session cookies."""
@@ -445,7 +690,26 @@ async def get_authenticated_me(
     tenant = result.scalar_one_or_none()
     if tenant is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found.")
-    data = serialize_tenant(tenant)
+    staff_role = claims.staff_role or "owner"
+    staff_name = claims.staff_name or tenant.owner_name
+    if claims.staff_user_id is not None:
+        staff = await db.get(StaffUser, claims.staff_user_id)
+        if staff is None or staff.tenant_id != tenant.id or not staff.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Staff account is no longer active.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        staff_role = "admin" if staff.role == "admin" else "receptionist"
+        staff_name = staff.name
+    data = serialize_tenant(tenant).model_copy(
+        update={
+            "staff_role": staff_role,
+            "staff_user_id": claims.staff_user_id,
+            "staff_name": staff_name,
+            "staff_email": claims.email,
+        }
+    )
     if claims.imp:
         data = data.model_copy(update={"impersonated_by": claims.imp})
     return data

@@ -10,6 +10,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { UpgradeBanner } from "@/components/UpgradeBanner";
 import { QrReceptionKit } from "@/components/QrReceptionKit";
 import { AppointmentsPanel } from "@/components/AppointmentsPanel";
+import { TeamManagementPanel } from "@/components/TeamManagementPanel";
 import { PageFadeIn, SpringCard } from "@/components/ui/MotionPrimitives";
 import {
   api,
@@ -19,6 +20,7 @@ import {
   type LeadLogItem,
   type LeadMessageItem,
   type LeadState,
+  type QueueSnapshotResponse,
   type Tenant,
 } from "@/lib/api";
 import { usePolling } from "@/components/chat/usePolling";
@@ -142,7 +144,9 @@ function DashboardContent() {
   const [openCitationMsgId, setOpenCitationMsgId] = useState<string | null>(null);
   const [showQrKit, setShowQrKit] = useState(false);
   const [showRoiDetails, setShowRoiDetails] = useState(false);
-  const [activeTab, setActiveTab] = useState<"inbox" | "appointments">("inbox");
+  const [activeTab, setActiveTab] = useState<"inbox" | "appointments" | "queue" | "team">("inbox");
+  const [queueSnap, setQueueSnap] = useState<QueueSnapshotResponse | null>(null);
+  const [queueLoading, setQueueLoading] = useState(false);
   const [mobileShowThread, setMobileShowThread] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const messagesListRef = useRef<HTMLUListElement | null>(null);
@@ -151,8 +155,16 @@ function DashboardContent() {
     setLoading(true);
     setError(null);
     api
-      .listTenants()
+      .me()
+      .then((me) => {
+        if (me.staff_role === "receptionist") {
+          router.replace("/desk");
+          return null;
+        }
+        return api.listTenants();
+      })
       .then((list) => {
+        if (!list) return;
         setTenants(list);
         if (list.length > 0) {
           const match =
@@ -177,6 +189,24 @@ function DashboardContent() {
         setLoading(false);
       });
   }, [initialTenantId, router]);
+
+  useEffect(() => {
+    if (activeTab !== "queue" || !selectedTenantId) return;
+    let active = true;
+    setQueueLoading(true);
+    api
+      .getDeskQueue(selectedTenantId)
+      .then((s) => {
+        if (active) setQueueSnap(s);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setQueueLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTab, selectedTenantId]);
 
   useEffect(() => {
     loadTenants();
@@ -649,9 +679,9 @@ function DashboardContent() {
             </div>
           )}
 
-          {/* Inbox | Appointments tabs */}
-          <div role="tablist" aria-label="Dashboard view" className="mt-6 inline-flex rounded-full bg-[#F3EEE6] p-1">
-            {(["inbox", "appointments"] as const).map((tab) => (
+          {/* Inbox | Appointments | Live Queue | Team tabs */}
+          <div role="tablist" aria-label="Dashboard view" className="mt-6 inline-flex flex-wrap rounded-full bg-[#F3EEE6] p-1">
+            {(["inbox", "appointments", "queue", "team"] as const).map((tab) => (
               <button
                 key={tab}
                 id={`tab-${tab}`}
@@ -660,19 +690,19 @@ function DashboardContent() {
                 aria-selected={activeTab === tab}
                 aria-controls={`panel-${tab}`}
                 onClick={() => setActiveTab(tab)}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-                    e.preventDefault();
-                    setActiveTab(tab === "inbox" ? "appointments" : "inbox");
-                  }
-                }}
                 className={`rounded-full px-4 py-1.5 text-xs font-semibold transition-all ${
                   activeTab === tab
                     ? "bg-white text-[#1F1C18] shadow-2xs"
                     : "text-[#6B645C] hover:text-[#1F1C18]"
                 }`}
               >
-                {tab === "inbox" ? "Inbox" : "Appointments"}
+                {tab === "inbox"
+                  ? "Inbox"
+                  : tab === "appointments"
+                    ? "Appointments"
+                    : tab === "queue"
+                      ? "Live Queue"
+                      : "Team"}
               </button>
             ))}
           </div>
@@ -680,6 +710,66 @@ function DashboardContent() {
           <div id={`panel-${activeTab}`} role="tabpanel" aria-labelledby={`tab-${activeTab}`}>
           {activeTab === "appointments" ? (
             <AppointmentsPanel tenantId={selectedTenantId} />
+          ) : activeTab === "team" ? (
+            <TeamManagementPanel tenantId={selectedTenantId} />
+          ) : activeTab === "queue" ? (
+            <div className="mt-5 rounded-3xl border border-[#E6DFD5] bg-white p-5 shadow-2xs sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-base font-semibold text-[#1F1C18]">
+                    Live Queue Monitor
+                  </h2>
+                  <p className="mt-0.5 text-xs text-[#6B645C]">
+                    Read-only view for owners &amp; admins. Receptionists manage tokens from ZeroLeak Desk.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQueueLoading(true);
+                    void api
+                      .getDeskQueue(selectedTenantId)
+                      .then(setQueueSnap)
+                      .finally(() => setQueueLoading(false));
+                  }}
+                  className="rounded-xl border border-[#E2D9CE] bg-white px-3 py-1.5 text-xs font-medium text-[#1B4332] hover:bg-[#FAF8F5]"
+                >
+                  Refresh
+                </button>
+              </div>
+              {queueLoading && !queueSnap ? (
+                <p className="mt-4 text-xs text-[#6B645C]">Loading live queue…</p>
+              ) : queueSnap ? (
+                <div className="mt-4 grid gap-3 sm:grid-cols-4">
+                  <div className="rounded-2xl bg-[#FAF8F5] p-3.5">
+                    <p className="text-[11px] font-medium text-[#6B645C]">Now Serving</p>
+                    <p className="mt-1 font-display text-xl font-bold text-[#1B4332]">
+                      {queueSnap.now_serving ? `#${queueSnap.now_serving.token_number}` : "—"}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl bg-[#FAF8F5] p-3.5">
+                    <p className="text-[11px] font-medium text-[#6B645C]">Waiting</p>
+                    <p className="mt-1 font-display text-xl font-bold text-[#1F1C18]">
+                      {queueSnap.waiting.length}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl bg-[#FAF8F5] p-3.5">
+                    <p className="text-[11px] font-medium text-[#6B645C]">Pending Approval</p>
+                    <p className="mt-1 font-display text-xl font-bold text-[#9A3412]">
+                      {queueSnap.pending.length}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl bg-[#FAF8F5] p-3.5">
+                    <p className="text-[11px] font-medium text-[#6B645C]">Served Today</p>
+                    <p className="mt-1 font-display text-xl font-bold text-[#1F1C18]">
+                      {queueSnap.served_count}
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <p className="mt-4 text-xs text-[#6B645C]">No queue data available.</p>
+              )}
+            </div>
           ) : (
           <>
           {/* Filter Pills */}
