@@ -52,6 +52,8 @@ async def _check_db_status(settings: Settings) -> str:
 def _max_body_bytes_for_path(path: str) -> int:
     if path.endswith("/knowledge/upload"):
         return 8 * 1024 * 1024  # 8 MB (base64 of 5 MB file + JSON overhead)
+    if path.endswith("/messages/image"):
+        return 6 * 1024 * 1024  # 6 MB (5 MB image + multipart overhead)
     if path.endswith("/products/csv"):
         return 2 * 1024 * 1024  # 2 MB
     if path.startswith("/api/webhooks/"):
