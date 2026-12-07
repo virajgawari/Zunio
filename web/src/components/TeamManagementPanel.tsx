@@ -18,6 +18,7 @@ export function TeamManagementPanel({ tenantId }: { tenantId: string }) {
     email: string;
     invite_url: string;
     email_sent: boolean;
+    kind: "invite" | "reset";
   } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -55,6 +56,7 @@ export function TeamManagementPanel({ tenantId }: { tenantId: string }) {
         email: res.staff.email,
         invite_url: res.invite_url,
         email_sent: res.email_sent,
+        kind: "invite",
       });
       setName("");
       setEmail("");
@@ -75,6 +77,7 @@ export function TeamManagementPanel({ tenantId }: { tenantId: string }) {
         email: member.email,
         invite_url: res.invite_url,
         email_sent: res.email_sent,
+        kind: member.status === "pending" ? "invite" : "reset",
       });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not resend invite.");
@@ -148,8 +151,11 @@ export function TeamManagementPanel({ tenantId }: { tenantId: string }) {
           <div className="mt-4 rounded-2xl border border-[#BFD8C8] bg-[#F0F7F3] p-4 text-xs text-[#1B4332]">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="font-semibold">
-                Invite ready for {lastInvite.name} ({lastInvite.email}) ·{" "}
-                {lastInvite.email_sent ? "Email sent" : "Share link manually"}
+                {lastInvite.kind === "reset" ? "Password reset link ready for" : "Invite ready for"}{" "}
+                {lastInvite.name} ({lastInvite.email}) ·{" "}
+                {lastInvite.email_sent
+                  ? "Email sent"
+                  : "Email not delivered — share link manually"}
               </p>
               <div className="flex items-center gap-2">
                 <button
@@ -161,7 +167,11 @@ export function TeamManagementPanel({ tenantId }: { tenantId: string }) {
                   }}
                   className="rounded-lg bg-white px-3 py-1 font-semibold text-[#1B4332] ring-1 ring-[#BFD8C8] hover:bg-[#FAF8F5]"
                 >
-                  {copiedId === "latest" ? "Copied!" : "Copy invite link"}
+                  {copiedId === "latest"
+                    ? "Copied!"
+                    : lastInvite.kind === "reset"
+                      ? "Copy reset link"
+                      : "Copy invite link"}
                 </button>
                 <button
                   type="button"
@@ -273,14 +283,14 @@ export function TeamManagementPanel({ tenantId }: { tenantId: string }) {
                     <option value="admin">Admin</option>
                   </select>
 
-                  {m.status === "pending" && m.is_active && (
+                  {m.is_active && (
                     <button
                       type="button"
                       disabled={busyId === m.id}
                       onClick={() => void handleResend(m)}
                       className="rounded-lg border border-[#E2D9CE] bg-white px-2.5 py-1 text-xs font-medium text-[#1B4332] hover:bg-[#FAF8F5] disabled:opacity-50"
                     >
-                      Resend invite
+                      {m.status === "pending" ? "Resend invite" : "Reset password"}
                     </button>
                   )}
 

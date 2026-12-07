@@ -148,6 +148,33 @@ def build_staff_invite_email(
     )
 
 
+def build_staff_password_reset_email(
+    *,
+    tenant: Tenant,
+    staff_name: str,
+    staff_email: str,
+    staff_role: str,
+    reset_url: str,
+) -> OwnerEmail:
+    role_label = "Receptionist" if staff_role == "receptionist" else "Admin"
+    lines = [
+        f"Hi {staff_name or 'there'},",
+        "",
+        f"An owner or admin at {tenant.business_name} approved a password reset for your ZeroLeak {role_label} account.",
+        "",
+        "Open this link to choose a new password (valid for 72 hours, works once):",
+        "",
+        reset_url,
+        "",
+        "If you didn't request this reset, please contact your business owner or admin.",
+    ]
+    return OwnerEmail(
+        to=staff_email,
+        subject=f"Reset your {tenant.business_name} password on ZeroLeak ({role_label})",
+        body="\n".join(lines),
+    )
+
+
 async def send_owner_email(
     email: OwnerEmail,
     *,

@@ -107,7 +107,12 @@ class _StaffTestDB:
         return _FakeResult([])
 
 
-def _build_client(db: _StaffTestDB) -> TestClient:
+def _build_client(
+    db: _StaffTestDB,
+    *,
+    resend_api_key: str = "",
+    notify_from_email: str = "onboarding@resend.dev",
+) -> TestClient:
     app = create_app()
 
     async def _override_db():
@@ -119,6 +124,8 @@ def _build_client(db: _StaffTestDB) -> TestClient:
             secret_key="test-secret-key-at-least-32-bytes-long",
             invite_code="",
             web_base_url="http://localhost:3000",
+            resend_api_key=resend_api_key,
+            notify_from_email=notify_from_email,
         )
 
     app.dependency_overrides[get_db] = _override_db
@@ -256,3 +263,148 @@ def test_register_with_initial_staff_invite_accept_and_portal_rbac() -> None:
         json={"email": "priya@smilecare.in", "password": "staffpassword123", "portal": "desk"},
     )
     assert login_denied.status_code == 401
+
+
+def test_admin_approved_staff_password_reset() -> None:
+    db = _StaffTestDB()
+    client = _build_client(db)
+
+    reg = client.post(
+        "/api/auth/register",
+        json={
+            "business_name": "CareFirst Clinic",
+            "owner_name": "Dr. Ananya",
+            "owner_email": "owner@carefirst.in",
+            "owner_whatsapp_phone": "+919800000010",
+            "password": "ownerpassword123",
+            "initial_staff": [
+                {"name": "Riya", "email": "riya@carefirst.in", "role": "receptionist"}
+            ],
+        },
+    )
+    assert reg.status_code == 201, reg.text
+    owner_token = reg.json()["access_token"]
+    tenant_id = reg.json()["tenant"]["id"]
+    invite_token = parse_qs(urlparse(reg.json()["invited_staff"][0]["invite_url"]).query)["token"][0]
+
+    # Activate receptionist with initial password
+    act = client.post(
+        "/api/auth/accept-invite",
+        json={"token": invite_token, "new_password": "initialpass123"},
+    )
+    assert act.status_code == 200, act.text
+
+    # Log in as receptionist
+    staff_login = client.post(
+        "/api/auth/login",
+        json={"email": "riya@carefirst.in", "password": "initialpass123", "portal": "desk"},
+    )
+    assert staff_login.status_code == 200
+    staff_token = staff_login.json()["access_token"]
+
+    staff_list = client.get(
+        f"/api/staff/{tenant_id}",
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert staff_list.status_code == 200
+    staff_id = staff_list.json()[0]["id"]
+
+    # Receptionist cannot issue reset links
+    denied = client.post(
+        f"/api/staff/{tenant_id}/{staff_id}/resend-invite",
+        headers={"Authorization": f"Bearer {staff_token}"},
+    )
+    assert denied.status_code == 403
+
+    # Owner/admin approves and issues a password reset link
+    reset_req = client.post(
+        f"/api/staff/{tenant_id}/{staff_id}/resend-invite",
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert reset_req.status_code == 200, reset_req.text
+    reset_token = parse_qs(urlparse(reset_req.json()["invite_url"]).query)["token"][0]
+
+    info = client.get(f"/api/auth/invite-info?token={reset_token}")
+    assert info.status_code == 200, info.text
+    assert info.json()["is_reset"] is True
+
+    # Staff sets new password using the single-use reset token
+    reset_done = client.post(
+        "/api/auth/accept-invite",
+        json={"token": reset_token, "new_password": "newpass456789"},
+    )
+    assert reset_done.status_code == 200, reset_done.text
+
+    # Token cannot be reused
+    reused = client.post(
+        "/api/auth/accept-invite",
+        json={"token": reset_token, "new_password": "anotherpass123"},
+    )
+    assert reused.status_code == 400
+
+    # Old password fails, new password succeeds
+    old_login = client.post(
+        "/api/auth/login",
+        json={"email": "riya@carefirst.in", "password": "initialpass123", "portal": "desk"},
+    )
+    assert old_login.status_code == 401
+
+    new_login = client.post(
+        "/api/auth/login",
+        json={"email": "riya@carefirst.in", "password": "newpass456789", "portal": "desk"},
+    )
+    assert new_login.status_code == 200, new_login.text
+
+
+def test_staff_invite_email_sent_reflects_actual_delivery(monkeypatch: Any) -> None:
+    db = _StaffTestDB()
+    client = _build_client(
+        db,
+        resend_api_key="re_test_123",
+        notify_from_email="noreply@example.com",
+    )
+
+    reg = client.post(
+        "/api/auth/register",
+        json={
+            "business_name": "MailCheck Clinic",
+            "owner_name": "Dr. Meera",
+            "owner_email": "meera@mailcheck.in",
+            "owner_whatsapp_phone": "+919800000020",
+            "password": "ownerpassword123",
+        },
+    )
+    assert reg.status_code == 201, reg.text
+    owner_token = reg.json()["access_token"]
+    tenant_id = reg.json()["tenant"]["id"]
+
+    async def _fail_send(*_args: Any, **_kwargs: Any) -> bool:
+        return False
+
+    async def _ok_send(*_args: Any, **_kwargs: Any) -> bool:
+        return True
+
+    monkeypatch.setattr("app.api.staff.send_owner_email", _fail_send)
+    invite_fail = client.post(
+        f"/api/staff/{tenant_id}",
+        json={"name": "Asha", "email": "asha@mailcheck.in", "role": "receptionist"},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert invite_fail.status_code == 201, invite_fail.text
+    assert invite_fail.json()["email_sent"] is False
+    staff_id = invite_fail.json()["staff"]["id"]
+
+    resend_fail = client.post(
+        f"/api/staff/{tenant_id}/{staff_id}/resend-invite",
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert resend_fail.status_code == 200
+    assert resend_fail.json()["email_sent"] is False
+
+    monkeypatch.setattr("app.api.staff.send_owner_email", _ok_send)
+    resend_ok = client.post(
+        f"/api/staff/{tenant_id}/{staff_id}/resend-invite",
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert resend_ok.status_code == 200
+    assert resend_ok.json()["email_sent"] is True

@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,7 +20,12 @@ from app.core.auth import (
 from app.core.config import Settings, get_settings
 from app.core.db import get_db
 from app.core.models import StaffUser, Tenant
-from app.services.notify import build_staff_invite_email, email_configured, send_owner_email
+from app.services.notify import (
+    build_staff_invite_email,
+    build_staff_password_reset_email,
+    email_configured,
+    send_owner_email,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -92,29 +97,36 @@ def build_invite_url(staff: StaffUser, settings: Settings) -> str:
     return f"{settings.web_base_url.rstrip('/')}/accept-invite?token={token}"
 
 
-def queue_staff_invite_email(
+async def deliver_staff_invite_email(
     *,
-    background_tasks: BackgroundTasks,
     tenant: Tenant,
     staff: StaffUser,
     invite_url: str,
     settings: Settings,
+    is_reset: bool = False,
 ) -> bool:
     if email_configured(settings):
-        background_tasks.add_task(
-            send_owner_email,
-            build_staff_invite_email(
+        email_msg = (
+            build_staff_password_reset_email(
+                tenant=tenant,
+                staff_name=staff.name,
+                staff_email=staff.email,
+                staff_role=staff.role,
+                reset_url=invite_url,
+            )
+            if is_reset
+            else build_staff_invite_email(
                 tenant=tenant,
                 staff_name=staff.name,
                 staff_email=staff.email,
                 staff_role=staff.role,
                 invite_url=invite_url,
-            ),
-            settings=settings,
+            )
         )
-        return True
+        return await send_owner_email(email_msg, settings=settings)
     if settings.app_env.strip().lower() != "production":
-        logger.warning("Email not configured; dev staff invite link for %s: %s", staff.email, invite_url)
+        kind_label = "staff password reset" if is_reset else "staff invite"
+        logger.warning("Email not configured; dev %s link for %s: %s", kind_label, staff.email, invite_url)
     return False
 
 
@@ -146,7 +158,6 @@ async def list_staff_members(
 async def invite_staff_member(
     tenant_id: uuid.UUID,
     payload: StaffInviteRequest,
-    background_tasks: BackgroundTasks,
     _auth: AuthClaims | None = Depends(require_tenant_owner),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
@@ -195,8 +206,7 @@ async def invite_staff_member(
     await db.refresh(staff)
 
     invite_url = build_invite_url(staff, settings)
-    email_sent = queue_staff_invite_email(
-        background_tasks=background_tasks,
+    email_sent = await deliver_staff_invite_email(
         tenant=tenant,
         staff=staff,
         invite_url=invite_url,
@@ -213,12 +223,11 @@ async def invite_staff_member(
 async def resend_staff_invite(
     tenant_id: uuid.UUID,
     staff_id: uuid.UUID,
-    background_tasks: BackgroundTasks,
     _auth: AuthClaims | None = Depends(require_tenant_owner),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> StaffResendResponse:
-    """Regenerate and resend an invite link for a pending staff member."""
+    """Regenerate and send an invite or admin-approved password reset link for an active staff member."""
     tenant = await db.get(Tenant, tenant_id)
     if tenant is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found.")
@@ -235,12 +244,12 @@ async def resend_staff_invite(
         )
 
     invite_url = build_invite_url(staff, settings)
-    email_sent = queue_staff_invite_email(
-        background_tasks=background_tasks,
+    email_sent = await deliver_staff_invite_email(
         tenant=tenant,
         staff=staff,
         invite_url=invite_url,
         settings=settings,
+        is_reset=bool(staff.password_hash),
     )
     return StaffResendResponse(invite_url=invite_url, email_sent=email_sent)
 

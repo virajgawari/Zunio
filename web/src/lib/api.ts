@@ -270,6 +270,7 @@ export interface InviteInfoResponse {
   email: string;
   role: StaffRole;
   business_name: string;
+  is_reset?: boolean;
 }
 
 export interface AuthTokenResponse {

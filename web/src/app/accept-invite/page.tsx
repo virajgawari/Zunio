@@ -50,6 +50,7 @@ function AcceptInviteForm() {
     };
   }, [token]);
 
+  const isReset = Boolean(info?.is_reset);
   const mismatch = confirm.length > 0 && password !== confirm;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -82,7 +83,7 @@ function AcceptInviteForm() {
 
       <section className="card-elevated rounded-3xl p-6 sm:p-8">
         <h1 className="font-display text-xl font-semibold tracking-tight text-[#1F1C18]">
-          Activate your staff account
+          {isReset ? "Reset your staff password" : "Activate your staff account"}
         </h1>
 
         {!token ? (
@@ -107,7 +108,9 @@ function AcceptInviteForm() {
               role="status"
               className="rounded-2xl border border-[#BFD8C8] bg-[#F0F7F3] px-4 py-3 text-sm text-[#1B4332]"
             >
-              Your {doneRole === "receptionist" ? "Receptionist" : "Admin"} account is active!
+              {isReset
+                ? "Your password has been updated!"
+                : `Your ${doneRole === "receptionist" ? "Receptionist" : "Admin"} account is active!`}
             </div>
             <Link
               href={doneRole === "receptionist" ? "/login?next=%2Fdesk" : "/login"}
@@ -145,7 +148,9 @@ function AcceptInviteForm() {
             <form onSubmit={handleSubmit} className="mt-5 space-y-4">
               <div>
                 <label htmlFor="invite-password" className="block text-xs font-medium text-[#3D3832]">
-                  Choose a password (at least 8 characters)
+                  {isReset
+                    ? "New password (at least 8 characters)"
+                    : "Choose a password (at least 8 characters)"}
                 </label>
                 <div className="relative mt-1.5">
                   <input
@@ -207,7 +212,13 @@ function AcceptInviteForm() {
                 disabled={busy || mismatch}
                 className="min-h-11 w-full rounded-full bg-[#1B4332] px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#143326] disabled:opacity-50"
               >
-                {busy ? "Activating…" : "Set password & activate"}
+                {busy
+                  ? isReset
+                    ? "Updating…"
+                    : "Activating…"
+                  : isReset
+                    ? "Update password"
+                    : "Set password & activate"}
               </button>
             </form>
           </>

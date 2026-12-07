@@ -104,7 +104,12 @@ export default function ForgotPasswordPage() {
           </form>
         )}
 
-        <p className="mt-5 text-center text-sm text-[#6B645C]">
+        <p className="mt-5 text-center text-xs text-[#6B645C]">
+          Staff members (receptionists &amp; admins): ask your business owner or admin to send you
+          a password reset link from Team Management.
+        </p>
+
+        <p className="mt-4 text-center text-sm text-[#6B645C]">
           <Link href="/login" className="font-semibold text-[#1B4332] hover:underline">
             Back to log in
           </Link>

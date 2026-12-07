@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
 import secrets
@@ -16,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.onboarding import TenantResponse, serialize_tenant
-from app.api.staff import build_invite_url, queue_staff_invite_email
+from app.api.staff import build_invite_url, deliver_staff_invite_email
 from app.core.auth import (
     ADMIN_RETURN_COOKIE_NAME,
     ADMIN_SESSION_MINUTES,
@@ -129,6 +130,7 @@ class InviteInfoResponse(BaseModel):
     email: str
     role: Literal["receptionist", "admin"]
     business_name: str
+    is_reset: bool = False
 
 
 class ForgotPasswordRequest(BaseModel):
@@ -190,7 +192,6 @@ async def register_vendor(
     payload: RegisterRequest,
     request: Request,
     response: Response,
-    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> AuthTokenResponse:
@@ -299,14 +300,21 @@ async def register_vendor(
             await db.commit()
             for staff_row in created_staff:
                 await db.refresh(staff_row)
-                invite_url = build_invite_url(staff_row, settings)
-                email_sent = queue_staff_invite_email(
-                    background_tasks=background_tasks,
-                    tenant=tenant,
-                    staff=staff_row,
-                    invite_url=invite_url,
-                    settings=settings,
+            invite_urls = [build_invite_url(staff_row, settings) for staff_row in created_staff]
+            sent_flags = await asyncio.gather(
+                *(
+                    deliver_staff_invite_email(
+                        tenant=tenant,
+                        staff=staff_row,
+                        invite_url=invite_url,
+                        settings=settings,
+                    )
+                    for staff_row, invite_url in zip(created_staff, invite_urls, strict=True)
                 )
+            )
+            for staff_row, invite_url, email_sent in zip(
+                created_staff, invite_urls, sent_flags, strict=True
+            ):
                 role_val: Literal["receptionist", "admin"] = (
                     "admin" if staff_row.role == "admin" else "receptionist"
                 )
@@ -623,6 +631,7 @@ async def get_staff_invite_info(
         email=staff.email,
         role=role_val,
         business_name=tenant.business_name,
+        is_reset=bool(staff.password_hash),
     )
 
 
