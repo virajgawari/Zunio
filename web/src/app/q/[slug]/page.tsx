@@ -64,7 +64,7 @@ export default function PublicQueueTrackerPage() {
         });
       } catch (err) {
         if (!opts?.silent) {
-          setError(err instanceof ApiError ? err.message : "Could not load clinic queue.");
+          setError(err instanceof ApiError ? err.message : "Could not load live queue.");
         }
       } finally {
         if (!opts?.silent) setLoading(false);
@@ -112,8 +112,16 @@ export default function PublicQueueTrackerPage() {
 
   if (error && !data) {
     return (
-      <div className="mx-auto max-w-md px-4 py-16 text-center text-sm text-[#A33D1E]">
-        {error}
+      <div className="mx-auto max-w-md px-4 py-16 text-center">
+        <p className="text-sm text-[#A33D1E]">{error}</p>
+        {slug && (
+          <Link
+            href={`/b/${encodeURIComponent(slug)}?mode=chat`}
+            className="mt-4 inline-flex items-center rounded-full bg-[#1B4332] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#143326]"
+          >
+            Open Assistant Chat
+          </Link>
+        )}
       </div>
     );
   }
@@ -149,7 +157,7 @@ export default function PublicQueueTrackerPage() {
 
       <div className="mb-4 text-center">
         <p className="text-[11px] font-semibold uppercase tracking-wider text-[#1B4332]">
-          Live Clinic Queue
+          Live Queue
         </p>
         <h1 className="font-display text-2xl font-semibold text-[#1F1C18]">
           {data.business_name}

@@ -30,14 +30,14 @@ logger = logging.getLogger(__name__)
 DEFAULT_QUEUE_SESSIONS: list[dict[str, Any]] = [
     {
         "key": "morning",
-        "label": "Morning OPD",
+        "label": "Morning Session",
         "start": "10:00",
         "end": "13:00",
         "max_tokens": 40,
     },
     {
         "key": "evening",
-        "label": "Evening OPD",
+        "label": "Evening Session",
         "start": "17:00",
         "end": "20:00",
         "max_tokens": 40,
@@ -329,7 +329,7 @@ async def request_token(
         token_number=None,
         status=QueueTokenStatus.PENDING_APPROVAL.value,
         source=source,
-        customer_name=customer_name.strip() or "Patient",
+        customer_name=customer_name.strip() or "Customer",
         customer_phone=customer_phone.strip(),
         notes=(notes or "").strip() or None,
     )
@@ -638,9 +638,10 @@ async def advance_queue_next(
                     )
                 )
             elif idx == far_ahead and patient.notified_approaching_at is None:
+                unit = "person" if idx == 1 else "people"
                 msg = (
-                    f"Token #{patient.token_number}: {idx} patients ahead of you "
-                    f"(~{est_mins} min) at {tenant.business_name}. Please start heading to the clinic."
+                    f"Token #{patient.token_number}: {idx} {unit} ahead of you "
+                    f"(~{est_mins} min) at {tenant.business_name}. Please start heading over."
                 )
                 sent, wa_url = await dispatch_queue_whatsapp(
                     tenant, patient.customer_phone, msg, whatsapp_client=whatsapp_client
@@ -741,6 +742,6 @@ async def summarize_queue_for_ai(db: AsyncSession, tenant: Tenant) -> str:
     return (
         f"Live Token Queue for {tenant.business_name} ({snap.queue_date.isoformat()}): "
         f"Current session is {snap.session_label}. Sessions: {sessions_text}. "
-        f"Now serving: {now_num}. Patients waiting: {waiting_count} (~{est_wait} min wait, "
-        f"~{snap.avg_token_minutes} min/patient). Tokens are assigned after receptionist approval.{paused_note}"
+        f"Now serving: {now_num}. Customers waiting: {waiting_count} (~{est_wait} min wait, "
+        f"~{snap.avg_token_minutes} min/customer). Tokens are assigned after receptionist approval.{paused_note}"
     )

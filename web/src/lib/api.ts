@@ -292,6 +292,7 @@ export interface RegisterPayload {
   password: string;
   working_hours: Record<string, string[]>;
   business_type?: BusinessType;
+  booking_enabled?: boolean;
   initial_staff?: InitialStaffInvite[];
 }
 

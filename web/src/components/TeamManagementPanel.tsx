@@ -198,7 +198,7 @@ export function TeamManagementPanel({ tenantId }: { tenantId: string }) {
           <input
             type="email"
             required
-            placeholder="priya@clinic.in"
+            placeholder="priya@business.in"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             className="rounded-xl border border-[#E2D9CE] bg-[#FCFBF9] px-3.5 py-2 text-sm text-[#1F1C18] focus:border-[#1B4332] focus:bg-white focus:outline-none"

@@ -675,13 +675,17 @@ function DashboardContent() {
                 businessName={overview.tenant.business_name}
                 businessCategory={overview.tenant.business_category}
                 publicSlug={overview.tenant.public_slug}
+                bookingEnabled={overview.tenant.booking_enabled !== false}
               />
             </div>
           )}
 
           {/* Inbox | Appointments | Live Queue | Team tabs */}
           <div role="tablist" aria-label="Dashboard view" className="mt-6 inline-flex flex-wrap rounded-full bg-[#F3EEE6] p-1">
-            {(["inbox", "appointments", "queue", "team"] as const).map((tab) => (
+            {(overview.tenant.booking_enabled !== false
+              ? (["inbox", "appointments", "queue", "team"] as const)
+              : (["inbox", "team"] as const)
+            ).map((tab) => (
               <button
                 key={tab}
                 id={`tab-${tab}`}
@@ -708,11 +712,11 @@ function DashboardContent() {
           </div>
 
           <div id={`panel-${activeTab}`} role="tabpanel" aria-labelledby={`tab-${activeTab}`}>
-          {activeTab === "appointments" ? (
+          {activeTab === "appointments" && overview.tenant.booking_enabled !== false ? (
             <AppointmentsPanel tenantId={selectedTenantId} />
           ) : activeTab === "team" ? (
             <TeamManagementPanel tenantId={selectedTenantId} />
-          ) : activeTab === "queue" ? (
+          ) : activeTab === "queue" && overview.tenant.booking_enabled !== false ? (
             <div className="mt-5 rounded-3xl border border-[#E6DFD5] bg-white p-5 shadow-2xs sm:p-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>

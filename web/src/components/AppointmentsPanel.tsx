@@ -605,7 +605,7 @@ export function AppointmentsPanel({ tenantId }: { tenantId: string }) {
                   Available Time Slots ({dayCal.open_slots.length})
                 </p>
                 <p className="text-[11px] text-[#6B645C]">
-                  Exact open slots the AI assistant offers patients. Click any slot to book a walk-in.
+                  Exact open slots the AI assistant offers customers. Click any slot to book a walk-in.
                 </p>
               </div>
             </div>

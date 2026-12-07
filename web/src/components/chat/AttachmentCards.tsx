@@ -153,7 +153,7 @@ function TokenCard({ a }: { a: ChatAttachment }) {
       )}
       {a.customer_name && (
         <p className={`mt-0.5 text-xs ${isCalled ? "text-white/90" : "text-[#3D3832]"}`}>
-          Patient: <span className="font-medium">{a.customer_name}</span>
+          Name: <span className="font-medium">{a.customer_name}</span>
         </p>
       )}
       {a.appointment_info && (

@@ -18,6 +18,7 @@ from app.core.db import get_db
 from app.core.models import QueueToken, QueueTokenStatus, Tenant
 from app.core.phone import normalize_phone
 from app.core.rate_limit import extract_client_ip, rate_limiter
+from app.services.business_profile import booking_on
 from app.services.queue import (
     QueueAlertItem,
     QueueSnapshot,
@@ -233,7 +234,7 @@ async def _get_tenant_by_slug_or_404(db: AsyncSession, slug: str) -> Tenant:
     stmt = select(Tenant).where(Tenant.public_slug == slug.strip())
     tenant = (await db.execute(stmt)).scalar_one_or_none()
     if tenant is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Clinic not found.")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Business not found.")
     return tenant
 
 
@@ -401,6 +402,11 @@ async def get_public_queue(
     db: AsyncSession = Depends(get_db),
 ) -> PublicQueueResponse:
     tenant = await _get_tenant_by_slug_or_404(db, slug)
+    if not booking_on(tenant):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Appointments and live queue are not enabled for this business.",
+        )
     snap = await get_queue_snapshot(db, tenant, session_key=session_key)
 
     my_token_out: PublicMyTokenOut | None = None
@@ -483,10 +489,15 @@ async def request_public_token(
         )
 
     tenant = await _get_tenant_by_slug_or_404(db, slug)
+    if not booking_on(tenant):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Appointments and live queue are not enabled for this business.",
+        )
     if getattr(tenant, "queue_paused", False):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="The clinic has paused new token requests right now.",
+            detail="This business has paused new token requests right now.",
         )
 
     phone = normalize_phone(payload.customer_phone)

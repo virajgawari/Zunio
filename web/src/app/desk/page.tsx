@@ -123,7 +123,7 @@ export default function ReceptionistDeskPage() {
           `Now serving Token #${res.snapshot.now_serving.token_number} (${res.snapshot.now_serving.customer_name})`
         );
       } else {
-        showToast("Completed current patient.");
+        showToast("Completed current customer.");
       }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to advance queue.");

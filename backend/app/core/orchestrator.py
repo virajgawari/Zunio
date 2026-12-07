@@ -735,7 +735,7 @@ async def _process_inbound_message_impl(
                             await request_token(
                                 db,
                                 tenant,
-                                customer_name=lead.customer_name or "Patient",
+                                customer_name=lead.customer_name or "Customer",
                                 customer_phone=contact_phone,
                                 session_key=active_sess["key"],
                                 source="web" if lead.customer_phone.startswith("web_") else "whatsapp",

@@ -1022,7 +1022,7 @@ export function PublicChatView({
                 type="button"
                 disabled={sending}
                 onClick={() => fileInputRef.current?.click()}
-                title="Attach image (prescription, photo, menu)"
+                title="Attach image (photo, document, menu)"
                 aria-label="Attach image"
                 className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#575049] transition-colors hover:bg-[#FAF8F5] hover:text-[#1B4332] disabled:opacity-50"
               >

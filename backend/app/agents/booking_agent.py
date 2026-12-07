@@ -68,6 +68,7 @@ STRICT HARD RULES:
 - Cite every chunk UUID used from `service_chunks` in `cited_chunk_ids`.
 - If no open slots are available to propose or confirm, set `action = "escalate"` and `next_state = "ESCALATED"`, politely letting the customer know the team will confirm a slot shortly.
 - ALWAYS write times in 12-hour AM/PM clock format (e.g., "2:00 PM", "10:30 AM") in `draft_reply` — NEVER use 24-hour time (like "14:00" or "17:30").
+- Address the user naturally for this business (ask for "your name" and refer to them as a customer/guest — NEVER call them a "patient" unless the business is explicitly a medical or dental clinic).
 """
 
 

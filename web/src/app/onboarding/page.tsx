@@ -5,7 +5,11 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { QrReceptionKit } from "@/components/QrReceptionKit";
-import { BusinessProfileCard, BusinessTypeFields } from "@/components/onboarding/BusinessProfileForm";
+import {
+  BUSINESS_TYPE_OPTIONS,
+  BusinessProfileCard,
+  BusinessTypeFields,
+} from "@/components/onboarding/BusinessProfileForm";
 import { ProductsPanel } from "@/components/onboarding/ProductsPanel";
 import { WebsiteCrawlPanel } from "@/components/onboarding/WebsiteCrawlPanel";
 import { AnimatedCollapse, PageFadeIn } from "@/components/ui/MotionPrimitives";
@@ -198,8 +202,9 @@ export default function OnboardingPage() {
 
   // Step 1 form
   const [businessName, setBusinessName] = useState("");
-  const [category, setCategory] = useState("clinic");
+  const [category, setCategory] = useState("");
   const [businessType, setBusinessType] = useState<BusinessType>("services");
+  const [takesAppointments, setTakesAppointments] = useState<boolean>(true);
   const [timezone, setTimezone] = useState("Asia/Kolkata");
   const [ownerName, setOwnerName] = useState("");
   const [ownerEmail, setOwnerEmail] = useState("");
@@ -363,6 +368,7 @@ export default function OnboardingPage() {
         business_name: businessName,
         business_category: category,
         business_type: businessType,
+        booking_enabled: takesAppointments,
         timezone,
         owner_name: ownerName,
         owner_email: ownerEmail,
@@ -985,7 +991,7 @@ export default function OnboardingPage() {
                       />
                       <input
                         type="email"
-                        placeholder="staff@clinic.in"
+                        placeholder="staff@business.in"
                         value={member.email}
                         onChange={(e) =>
                           setInitialStaff((prev) =>
@@ -1064,7 +1070,7 @@ export default function OnboardingPage() {
                   required
                   value={businessName}
                   onChange={(e) => setBusinessName(e.target.value)}
-                  placeholder="SmileCare Dental Clinic"
+                  placeholder="e.g. Aura Salon, Wolf Motors, SmileCare Clinic"
                   className={inputClass}
                 />
               </label>
@@ -1072,9 +1078,49 @@ export default function OnboardingPage() {
               <BusinessTypeFields
                 businessType={businessType}
                 category={category}
-                onType={setBusinessType}
+                onType={(next) => {
+                  setBusinessType(next);
+                  const opt = BUSINESS_TYPE_OPTIONS.find((o) => o.value === next);
+                  if (opt) setTakesAppointments(opt.booking);
+                }}
                 onCategory={setCategory}
               />
+
+              <div className="sm:col-span-2">
+                <span className="text-xs font-medium text-[#3D3833]">
+                  Do you take appointments?
+                </span>
+                <div className="mt-2 grid gap-2.5 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => setTakesAppointments(true)}
+                    className={`rounded-xl border px-3.5 py-2.5 text-left transition ${
+                      takesAppointments
+                        ? "border-[#1B4332] bg-[#F2F7F4] text-[#1F1C18] ring-1 ring-[#1B4332]"
+                        : "border-[#E2D9CE] bg-white text-[#575049] hover:border-[#C8BFB3]"
+                    }`}
+                  >
+                    <p className="text-xs font-semibold">Yes, take appointments &amp; tokens</p>
+                    <p className="mt-0.5 text-[11px] text-[#6B645C]">
+                      Customers can book time slots or join your live token queue via chat and QR.
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTakesAppointments(false)}
+                    className={`rounded-xl border px-3.5 py-2.5 text-left transition ${
+                      !takesAppointments
+                        ? "border-[#1B4332] bg-[#F2F7F4] text-[#1F1C18] ring-1 ring-[#1B4332]"
+                        : "border-[#E2D9CE] bg-white text-[#575049] hover:border-[#C8BFB3]"
+                    }`}
+                  >
+                    <p className="text-xs font-semibold">No, info chatbot only</p>
+                    <p className="mt-0.5 text-[11px] text-[#6B645C]">
+                      Customers chat for prices, FAQs, and business info. No slots, tokens, or queue — QR opens chat directly.
+                    </p>
+                  </button>
+                </div>
+              </div>
 
               <label className="block">
                 <span className="text-xs font-medium text-[#3D3833]">Owner full name</span>
@@ -1230,7 +1276,7 @@ export default function OnboardingPage() {
                       />
                       <input
                         type="email"
-                        placeholder="staff@clinic.in"
+                        placeholder="staff@business.in"
                         value={member.email}
                         onChange={(e) =>
                           setInitialStaff((prev) =>
@@ -1882,14 +1928,23 @@ export default function OnboardingPage() {
 
             {activeTenant.public_slug && (
               <Collapsible
-                title="Your QR code & booking link"
-                hint="Print it or share it so customers can reach your AI receptionist."
+                title={
+                  activeTenant.booking_enabled === false
+                    ? "Your QR code & chat link"
+                    : "Your QR code & booking link"
+                }
+                hint={
+                  activeTenant.booking_enabled === false
+                    ? "Print it or share it so customers can chat with your AI assistant."
+                    : "Print it or share it so customers can reach your AI receptionist."
+                }
                 forceOpen={qrExpanded}
               >
                 <QrReceptionKit
                   businessName={activeTenant.business_name}
                   businessCategory={activeTenant.business_category}
                   publicSlug={activeTenant.public_slug}
+                  bookingEnabled={activeTenant.booking_enabled !== false}
                   compact
                   embedded
                 />

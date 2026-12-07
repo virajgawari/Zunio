@@ -56,6 +56,7 @@ export interface QrReceptionKitProps {
   businessName: string;
   businessCategory?: string;
   publicSlug: string;
+  bookingEnabled?: boolean;
   compact?: boolean;
   embedded?: boolean;
 }
@@ -64,6 +65,7 @@ export function QrReceptionKit({
   businessName,
   businessCategory,
   publicSlug,
+  bookingEnabled = true,
   compact = false,
   embedded = false,
 }: QrReceptionKitProps) {
@@ -77,9 +79,10 @@ export function QrReceptionKit({
     }
   }, []);
 
-  const bookingUrl = origin
-    ? `${origin}/b/${encodeURIComponent(publicSlug)}`
-    : `/b/${encodeURIComponent(publicSlug)}`;
+  const pathWithMode = bookingEnabled
+    ? `/b/${encodeURIComponent(publicSlug)}`
+    : `/b/${encodeURIComponent(publicSlug)}?mode=chat`;
+  const bookingUrl = origin ? `${origin}${pathWithMode}` : pathWithMode;
   const widgetSnippet = `<script src="${origin || ""}/widget.js" data-business="${publicSlug}" async></script>`;
 
   const { viewBoxSize, pathD } = useMemo(() => {
@@ -142,6 +145,15 @@ export function QrReceptionKit({
     const safeName = escapeHtml(businessName);
     const safeCategory = escapeHtml(formatCategoryLabel(businessCategory));
     const safeUrl = escapeHtml(bookingUrl);
+    const standeeSub = bookingEnabled
+      ? "Scan to check verified prices &amp; book your slot in 30 seconds"
+      : "Scan to ask about prices, products &amp; business info";
+    const standeeCta = bookingEnabled
+      ? "Instant 24/7 Booking &amp; Rate Card"
+      : "24/7 Instant Info &amp; AI Chat";
+    const standeeFooter = bookingEnabled
+      ? "Verified Rate Card · Zero Wait Time · Instant Slot Confirmation"
+      : "Verified Info · Instant Answers · 24/7 AI Chat";
     printWin.document.write(`<!doctype html>
 <html>
 <head>
@@ -199,11 +211,11 @@ export function QrReceptionKit({
   <div class="standee">
     <div class="badge">${safeCategory}</div>
     <h1>${safeName}</h1>
-    <p class="sub">Scan to check verified prices &amp; book your slot in 30 seconds</p>
+    <p class="sub">${standeeSub}</p>
     <div class="qr-box">${qrSvgMarkup}</div>
-    <p class="cta">Instant 24/7 Booking &amp; Rate Card</p>
+    <p class="cta">${standeeCta}</p>
     <p class="url">${safeUrl}</p>
-    <div class="footer">Verified Rate Card · Zero Wait Time · Instant Slot Confirmation</div>
+    <div class="footer">${standeeFooter}</div>
   </div>
   <script>window.onload = function () { window.focus(); window.print(); };</script>
 </body>
@@ -218,7 +230,9 @@ export function QrReceptionKit({
     >
       <span className="sr-only" aria-live="polite">
         {copiedKey === "bio"
-          ? "Booking link copied"
+          ? bookingEnabled
+            ? "Booking link copied"
+            : "Chat link copied"
           : copiedKey === "widget"
             ? "Widget snippet copied"
             : ""}
@@ -278,7 +292,9 @@ export function QrReceptionKit({
             {businessName}
           </p>
           <p className="mt-0.5 text-[11px] text-[#6B645C]">
-            Scan to check verified prices &amp; book instantly
+            {bookingEnabled
+              ? "Scan to check verified prices & book instantly"
+              : "Scan to chat for prices & business info"}
           </p>
 
           <div className="mt-3.5 rounded-2xl border border-[#E6DFD5] bg-white p-2.5 shadow-2xs">
@@ -297,10 +313,12 @@ export function QrReceptionKit({
           </div>
 
           <p className="mt-3 max-w-full truncate font-mono text-[10px] text-[#6B645C]">
-            /b/{publicSlug}
+            {pathWithMode}
           </p>
           <p className="mt-1 text-[10px] font-semibold text-[#1B4332]">
-            24/7 Verified Rate Card · Instant Slot Confirmation
+            {bookingEnabled
+              ? "24/7 Verified Rate Card · Instant Slot Confirmation"
+              : "Verified Info · Instant Answers · 24/7 AI Chat"}
           </p>
         </div>
 
@@ -309,7 +327,9 @@ export function QrReceptionKit({
           <div className="rounded-2xl border border-[#E6DFD5] bg-[#FBF9F6] p-4">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-[#1F1C18]">
-                Instagram Bio &amp; Google Maps Booking Link
+                {bookingEnabled
+                  ? "Instagram Bio & Google Maps Booking Link"
+                  : "Instagram Bio & Google Maps Chat Link"}
               </span>
               <a
                 href={bookingUrl}

@@ -880,6 +880,11 @@ async def book_public_token(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Visitor session does not match this business.",
         )
+    if not booking_on(tenant):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Appointments and token booking are not enabled for this business.",
+        )
 
     await enforce_chat_guardrails(
         db,

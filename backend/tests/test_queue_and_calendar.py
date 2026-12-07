@@ -866,3 +866,136 @@ async def test_book_public_token_blocks_duplicate_phone_across_sessions() -> Non
             limiter=rate_limiter,
         )
     assert exc_info.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_queue_defaults_and_summary_are_business_neutral() -> None:
+    from app.services.queue import DEFAULT_QUEUE_SESSIONS, summarize_queue_for_ai
+
+    labels = [s["label"] for s in DEFAULT_QUEUE_SESSIONS]
+    assert labels == ["Morning Session", "Evening Session"]
+
+    tenant = Tenant(
+        id=uuid.uuid4(),
+        business_name="Wolf Motors",
+        business_category="automotive",
+        owner_name="Viraj",
+        owner_email="viraj@wolfmotors.example",
+        owner_whatsapp_phone="+919820000001",
+        public_slug="wolf-motors",
+        timezone="Asia/Kolkata",
+        booking_mode="token_queue",
+        plan_status=PlanStatus.ACTIVE,
+        queue_sessions=[],
+    )
+
+    class _EmptyQueueDB:
+        async def execute(self, _stmt: Any) -> Any:
+            return _FakeResult([])
+
+    summary = await summarize_queue_for_ai(_EmptyQueueDB(), tenant)  # type: ignore[arg-type]
+    assert "Patients waiting" not in summary
+    assert "Customers waiting: 0" in summary
+    assert "min/customer" in summary
+
+
+@pytest.mark.asyncio
+async def test_public_queue_and_book_token_blocked_when_booking_disabled() -> None:
+    from fastapi import BackgroundTasks, HTTPException
+    from starlette.requests import Request
+
+    from app.api.public_chat import PublicBookTokenRequest, book_public_token, get_public_rate_limiter
+    from app.api.queue import PublicTokenRequestIn, get_public_queue, request_public_token
+    from app.core.auth import VisitorClaims
+    from app.core.config import get_settings
+
+    tenant = Tenant(
+        id=uuid.uuid4(),
+        business_name="Wolf Motors",
+        business_category="automotive",
+        owner_name="Viraj",
+        owner_email="viraj@wolfmotors.example",
+        owner_whatsapp_phone="+919820000001",
+        public_slug="wolf-motors",
+        timezone="Asia/Kolkata",
+        booking_enabled=False,
+        booking_mode="token_queue",
+        plan_status=PlanStatus.ACTIVE,
+    )
+
+    class _TenantOnlyDB:
+        async def execute(self, _stmt: Any) -> Any:
+            return _FakeResult([tenant], scalar_value=tenant)
+
+    req = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 12345)})
+
+    with pytest.raises(HTTPException) as q_exc:
+        await get_public_queue("wolf-motors", db=_TenantOnlyDB())  # type: ignore[arg-type]
+    assert q_exc.value.status_code == 404
+
+    with pytest.raises(HTTPException) as req_exc:
+        await request_public_token(
+            "wolf-motors",
+            PublicTokenRequestIn(customer_name="Aman", customer_phone="9876543210"),
+            req,
+            db=_TenantOnlyDB(),  # type: ignore[arg-type]
+        )
+    assert req_exc.value.status_code == 404
+
+    visitor = VisitorClaims(
+        sub="web_visitor_1",
+        tenant_id=tenant.id,
+        visitor_id="web_visitor_1",
+        slug="wolf-motors",
+        iat=0,
+        exp=9999999999,
+    )
+    with pytest.raises(HTTPException) as book_exc:
+        await book_public_token(
+            "wolf-motors",
+            PublicBookTokenRequest(
+                customer_name="Aman",
+                customer_phone="9876543210",
+                slot_start_iso="2026-12-08T14:00:00+05:30",
+                slot_end_iso="2026-12-08T14:30:00+05:30",
+                service_name="Detailing",
+            ),
+            req,
+            BackgroundTasks(),
+            visitor=visitor,
+            db=_TenantOnlyDB(),  # type: ignore[arg-type]
+            settings=get_settings(),
+            limiter=get_public_rate_limiter(),
+        )
+    assert book_exc.value.status_code == 400
+
+
+def test_register_request_accepts_booking_enabled_override() -> None:
+    from app.api.auth import RegisterRequest
+    from app.services.business_profile import apply_type_defaults
+
+    payload = RegisterRequest(
+        business_name="Wolf Motors",
+        business_category="automotive",
+        owner_name="Viraj",
+        owner_email="viraj@wolfmotors.example",
+        owner_whatsapp_phone="+919820000001",
+        password="Password123!",
+        business_type="services",
+        booking_enabled=False,
+    )
+    assert payload.booking_enabled is False
+
+    tenant = Tenant(
+        id=uuid.uuid4(),
+        business_name=payload.business_name,
+        business_category=payload.business_category,
+        owner_name=payload.owner_name,
+        owner_email=payload.owner_email,
+        owner_whatsapp_phone=payload.owner_whatsapp_phone,
+        public_slug="wolf-motors",
+    )
+    apply_type_defaults(tenant, payload.business_type)
+    if payload.booking_enabled is not None:
+        tenant.booking_enabled = payload.booking_enabled
+    assert tenant.booking_enabled is False

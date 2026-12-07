@@ -82,7 +82,7 @@ class Tenant(Base):
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
     business_name: Mapped[str] = mapped_column(Text, nullable=False)
-    business_category: Mapped[str] = mapped_column(Text, nullable=False, default="clinic")
+    business_category: Mapped[str] = mapped_column(Text, nullable=False, default="general")
     timezone: Mapped[str] = mapped_column(Text, nullable=False, default="Asia/Kolkata")
     owner_name: Mapped[str] = mapped_column(Text, nullable=False)
     owner_email: Mapped[str] = mapped_column(Text, nullable=False, unique=True)

@@ -112,7 +112,7 @@ def get_geocode_fn() -> GeocodeFn:
 
 class TenantCreateRequest(BaseModel):
     business_name: str = Field(min_length=2, max_length=160)
-    business_category: str = Field(default="clinic", max_length=64)
+    business_category: str = Field(default="general", max_length=64)
     timezone: str = Field(default="Asia/Kolkata", max_length=64)
     owner_name: str = Field(min_length=2, max_length=120)
     owner_email: str = Field(min_length=5, max_length=255)
@@ -123,6 +123,7 @@ class TenantCreateRequest(BaseModel):
     service_intake_rules: list[ServiceIntakeRule] = Field(default_factory=list, max_length=25)
     plan_tier: str = Field(default="starter", max_length=32)
     business_type: str = Field(default="services", max_length=32)
+    booking_enabled: bool | None = None
 
 
 class TenantResponse(BaseModel):
@@ -475,7 +476,7 @@ async def create_tenant(
     tenant = Tenant(
         id=uuid.uuid4(),
         business_name=payload.business_name.strip(),
-        business_category=payload.business_category.strip() or "clinic",
+        business_category=payload.business_category.strip() or "general",
         timezone=payload.timezone.strip() or "Asia/Kolkata",
         owner_name=payload.owner_name.strip(),
         owner_email=normalized_email,
@@ -495,6 +496,8 @@ async def create_tenant(
         updated_at=now,
     )
     apply_type_defaults(tenant, payload.business_type)
+    if payload.booking_enabled is not None:
+        tenant.booking_enabled = payload.booking_enabled
     db.add(tenant)
     await db.commit()
     await db.refresh(tenant)
