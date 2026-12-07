@@ -25,6 +25,7 @@ from app.services.queue import (
     approve_token,
     build_wa_me_url,
     create_walkin_token,
+    find_active_token_for_phone,
     get_queue_snapshot,
     request_token,
     resolve_active_session,
@@ -496,6 +497,18 @@ async def request_public_token(
         )
 
     session = resolve_active_session(tenant, payload.session_key)
+    existing_token = await find_active_token_for_phone(
+        db,
+        tenant.id,
+        customer_phone=phone,
+        queue_date=tenant_local_date(tenant),
+        session_key=session["key"],
+    )
+    if existing_token is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This phone number already has an active token for this session.",
+        )
     row = await request_token(
         db,
         tenant,

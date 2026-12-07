@@ -51,6 +51,11 @@ class _FakeResult:
             return self._scalar
         return self._items[0] if self._items else None
 
+    def scalar_one(self) -> Any:
+        if self._scalar is not None:
+            return self._scalar
+        return self._items[0] if self._items else None
+
     def scalars(self) -> "_FakeResult":
         return self
 
@@ -676,3 +681,188 @@ def test_booking_hard_rules_preserve_requested_slot_and_guard_cancel() -> None:
 
 async def _async_empty() -> list[Any]:
     return []
+
+
+@pytest.mark.asyncio
+async def test_request_public_token_blocks_duplicate_phone_and_allows_after_cancel() -> None:
+    from fastapi import HTTPException
+    from starlette.requests import Request
+    from app.api.queue import PublicTokenRequestIn, request_public_token
+
+    clinic = Tenant(
+        id=uuid.uuid4(),
+        business_name="Smile Dental",
+        owner_name="Dr. Rao",
+        owner_email="rao@smile.in",
+        owner_whatsapp_phone="+919820000001",
+        public_slug="smile-dental",
+        timezone="Asia/Kolkata",
+        booking_mode="token_queue",
+        plan_status=PlanStatus.ACTIVE,
+        queue_sessions=[
+            {"key": "morning", "label": "Morning OPD", "start": "00:00", "end": "23:59", "max_tokens": 40}
+        ],
+    )
+    tokens: list[QueueToken] = []
+
+    class _DupQueueDB:
+        def add(self, obj: object) -> None:
+            if isinstance(obj, QueueToken):
+                tokens.append(obj)
+
+        async def flush(self) -> None:
+            pass
+
+        async def commit(self) -> None:
+            pass
+
+        async def execute(self, stmt: Any) -> _FakeResult:
+            sql = str(stmt)
+            if "FROM tenants" in sql:
+                return _FakeResult([clinic], scalar_value=clinic)
+            if "FROM queue_tokens" in sql:
+                active = [
+                    t
+                    for t in tokens
+                    if t.status
+                    in {
+                        QueueTokenStatus.PENDING_APPROVAL.value,
+                        QueueTokenStatus.WAITING.value,
+                        QueueTokenStatus.CALLED.value,
+                    }
+                ]
+                return _FakeResult(active)
+            return _FakeResult([])
+
+    db = _DupQueueDB()
+    req = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 12345)})
+
+    first = await request_public_token(
+        "smile-dental",
+        PublicTokenRequestIn(
+            customer_name="Asha",
+            customer_phone="9876543210",
+            session_key="morning",
+        ),
+        req,
+        db=db,  # type: ignore[arg-type]
+    )
+    assert first.status == QueueTokenStatus.PENDING_APPROVAL.value
+
+    # Same phone formatted with +91 and spaces must be rejected with 409
+    with pytest.raises(HTTPException) as exc_info:
+        await request_public_token(
+            "smile-dental",
+            PublicTokenRequestIn(
+                customer_name="Asha",
+                customer_phone="+91 98765 43210",
+                session_key="morning",
+            ),
+            req,
+            db=db,  # type: ignore[arg-type]
+        )
+    assert exc_info.value.status_code == 409
+
+    # Cancelling the existing token allows booking again
+    tokens[0].status = QueueTokenStatus.CANCELLED.value
+    second = await request_public_token(
+        "smile-dental",
+        PublicTokenRequestIn(
+            customer_name="Asha",
+            customer_phone="9876543210",
+            session_key="morning",
+        ),
+        req,
+        db=db,  # type: ignore[arg-type]
+    )
+    assert second.token_id != first.token_id
+
+
+@pytest.mark.asyncio
+async def test_book_public_token_blocks_duplicate_phone_across_sessions() -> None:
+    from fastapi import HTTPException
+    from starlette.background import BackgroundTasks
+    from starlette.requests import Request
+    from app.api.public_chat import PublicBookTokenRequest, book_public_token
+    from app.core.auth import VisitorClaims
+    from app.core.config import get_settings
+
+    clinic = Tenant(
+        id=uuid.uuid4(),
+        business_name="Smile Dental",
+        owner_name="Dr. Rao",
+        owner_email="rao@smile.in",
+        owner_whatsapp_phone="+919820000001",
+        public_slug="smile-dental",
+        timezone="Asia/Kolkata",
+        booking_mode="token_queue",
+        plan_status=PlanStatus.ACTIVE,
+        queue_sessions=[
+            {"key": "morning", "label": "Morning OPD", "start": "00:00", "end": "23:59", "max_tokens": 40}
+        ],
+    )
+    existing_lead = Lead(
+        id=uuid.uuid4(),
+        tenant_id=clinic.id,
+        customer_phone="web_visitor_1",
+        customer_name="Riya",
+        contact_phone="+919876500001",
+        state=LeadState.BOOKED,
+    )
+    existing_appt = Appointment(
+        id=uuid.uuid4(),
+        tenant_id=clinic.id,
+        lead_id=existing_lead.id,
+        service_name="Consultation",
+        start_time=datetime(2026, 12, 8, 14, 0, tzinfo=IST),
+        end_time=datetime(2026, 12, 8, 14, 30, tzinfo=IST),
+        status=AppointmentStatus.CONFIRMED,
+    )
+
+    class _DupApptDB:
+        def add(self, _obj: object) -> None:
+            pass
+
+        async def flush(self) -> None:
+            pass
+
+        async def execute(self, stmt: Any) -> Any:
+            sql = str(stmt)
+            if "FROM tenants" in sql:
+                return _FakeResult([clinic], scalar_value=clinic)
+            if "FROM appointments JOIN leads" in sql:
+                class _TupleRes:
+                    def all(self) -> list[tuple[Appointment, Lead]]:
+                        return [(existing_appt, existing_lead)]
+
+                return _TupleRes()
+            return _FakeResult([])
+
+    req = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 12345)})
+    visitor = VisitorClaims(
+        sub="web_visitor_2",
+        tenant_id=clinic.id,
+        visitor_id="web_visitor_2",
+        slug="smile-dental",
+        iat=0,
+        exp=9999999999,
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await book_public_token(
+            "smile-dental",
+            PublicBookTokenRequest(
+                customer_name="Riya",
+                customer_phone="9876500001",
+                slot_start_iso="2026-12-08T14:00:00+05:30",
+                slot_end_iso="2026-12-08T14:30:00+05:30",
+                service_name="Consultation",
+            ),
+            req,
+            BackgroundTasks(),
+            visitor=visitor,
+            db=_DupApptDB(),  # type: ignore[arg-type]
+            settings=get_settings(),
+            limiter=rate_limiter,
+        )
+    assert exc_info.value.status_code == 409

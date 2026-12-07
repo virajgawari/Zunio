@@ -261,6 +261,50 @@ async def get_queue_snapshot(
     )
 
 
+def _phones_match(a: str | None, b: str | None) -> bool:
+    da = normalize_phone_digits(a or "")
+    db = normalize_phone_digits(b or "")
+    if len(da) < 7 or len(db) < 7:
+        return False
+    if da == db:
+        return True
+    return len(da) >= 10 and len(db) >= 10 and da[-10:] == db[-10:]
+
+
+async def find_active_token_for_phone(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    *,
+    customer_phone: str,
+    queue_date: date,
+    session_key: str,
+) -> QueueToken | None:
+    """Return an active (pending/waiting/called) token for the same phone in this session."""
+    if len(normalize_phone_digits(customer_phone)) < 7:
+        return None
+    stmt = (
+        select(QueueToken)
+        .where(
+            QueueToken.tenant_id == tenant_id,
+            QueueToken.queue_date == queue_date,
+            QueueToken.session_key == session_key,
+            QueueToken.status.in_(
+                [
+                    QueueTokenStatus.PENDING_APPROVAL.value,
+                    QueueTokenStatus.WAITING.value,
+                    QueueTokenStatus.CALLED.value,
+                ]
+            ),
+        )
+        .order_by(QueueToken.created_at.desc())
+    )
+    rows = list((await db.execute(stmt)).scalars().all())
+    for row in rows:
+        if _phones_match(row.customer_phone, customer_phone):
+            return row
+    return None
+
+
 async def request_token(
     db: AsyncSession,
     tenant: Tenant,
@@ -665,11 +709,26 @@ async def set_token_status(
     return row
 
 
+def _fmt_hhmm_12h(hhmm: str) -> str:
+    """Convert 'HH:MM' 24-hour string into 12-hour AM/PM clock (e.g. '5:00 PM')."""
+    try:
+        hour_s, minute_s = hhmm.strip().split(":", 1)
+        hour = int(hour_s)
+        minute = int(minute_s)
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            return hhmm
+        suffix = "AM" if hour < 12 else "PM"
+        hour_12 = hour % 12 or 12
+        return f"{hour_12}:{minute:02d} {suffix}"
+    except (ValueError, AttributeError):
+        return hhmm
+
+
 async def summarize_queue_for_ai(db: AsyncSession, tenant: Tenant) -> str:
     """Build a factual live queue summary string for Agent 3 / Critic grounding."""
     snap = await get_queue_snapshot(db, tenant)
     sessions_text = ", ".join(
-        f"{s['label']} ({s['start']}-{s['end']})" for s in snap.sessions
+        f"{s['label']} ({_fmt_hhmm_12h(s['start'])}–{_fmt_hhmm_12h(s['end'])})" for s in snap.sessions
     )
     now_num = (
         f"#{snap.now_serving.token_number}"

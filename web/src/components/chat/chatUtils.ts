@@ -6,9 +6,9 @@ function formatInZone(
   timeZone?: string,
 ): string {
   try {
-    return date.toLocaleString(undefined, timeZone ? { ...options, timeZone } : options);
+    return date.toLocaleString("en-US", timeZone ? { ...options, timeZone } : options);
   } catch {
-    return date.toLocaleString(undefined, options);
+    return date.toLocaleString("en-US", options);
   }
 }
 
@@ -25,7 +25,7 @@ export function formatSlotLabel(slot: WebChatSlotItem, timeZone?: string): strin
       timeZone,
     );
     const t = (d: Date) =>
-      formatInZone(d, { hour: "2-digit", minute: "2-digit" }, timeZone);
+      formatInZone(d, { hour: "numeric", minute: "2-digit", hour12: true }, timeZone);
     return `${day} · ${t(start)}–${t(end)}`;
   } catch {
     return slot.start_iso;
@@ -48,7 +48,7 @@ export function formatClock(iso: string | null | undefined, timeZone?: string): 
   try {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return "";
-    return formatInZone(d, { hour: "numeric", minute: "2-digit" }, timeZone);
+    return formatInZone(d, { hour: "numeric", minute: "2-digit", hour12: true }, timeZone);
   } catch {
     return "";
   }

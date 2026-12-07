@@ -40,6 +40,7 @@ function formatTime(iso: string, timeZone: string): string {
     timeZone,
     hour: "numeric",
     minute: "2-digit",
+    hour12: true,
   }).format(d);
 }
 

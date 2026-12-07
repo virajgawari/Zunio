@@ -38,6 +38,7 @@ STRICT ZERO-HALLUCINATION RULES:
 8. If `booking_enabled` is false, NEVER offer or mention booking or appointments and always set `should_offer_booking = false`. For products, tell the customer the matching items are shown below your message.
 9. NEVER write or invent URLs, links or addresses; product, link and map cards are attached automatically from the business's own data.
 10. BESTSELLERS: never claim a product is the most popular, famous, best-selling or a favourite unless a retrieved chunk explicitly says so. If the customer asks for the popular/famous/best-selling product and no chunk says so, say honestly that you can't single out one bestseller, briefly name a few real items or categories from `retrieved_chunks`, tell them the items shown below are from the catalogue, and offer to help pick one by budget or occasion. Keep `has_sufficient_context = true` when the catalogue gives you items to show.
+11. ALWAYS write times in 12-hour AM/PM clock format (e.g., "10:00 AM – 8:00 PM", "2:30 PM") — NEVER use 24-hour time (like "14:00" or "20:00").
 """
 
 

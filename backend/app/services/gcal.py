@@ -18,6 +18,7 @@ from app.agents.schemas import TimeSlot
 from app.core.config import Settings, get_settings
 from app.core.models import Appointment, AppointmentStatus, Lead, Tenant
 from app.services.billing import tenant_has_feature
+from app.services.whatsapp_v4 import normalize_phone_digits
 
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GCAL_API_BASE = "https://www.googleapis.com/calendar/v3"
@@ -489,6 +490,49 @@ async def find_local_available_slots(
         max_slots=max_slots,
         capacity=tenant_capacity(tenant),
     )
+
+
+async def find_duplicate_appointment_for_phone(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    *,
+    phone: str | None,
+    start_time: datetime,
+    end_time: datetime,
+) -> Appointment | None:
+    """Return an active overlapping appointment belonging to the same phone number."""
+    target = normalize_phone_digits(phone or "")
+    if len(target) < 7:
+        return None
+    stmt = (
+        select(Appointment, Lead)
+        .join(Lead, Appointment.lead_id == Lead.id)
+        .where(
+            Appointment.tenant_id == tenant_id,
+            Appointment.status.in_(
+                [AppointmentStatus.CONFIRMED, AppointmentStatus.PENDING_APPROVAL]
+            ),
+            Appointment.start_time < end_time,
+            Appointment.end_time > start_time,
+        )
+    )
+    rows = (await db.execute(stmt)).all()
+    for row in rows:
+        if not isinstance(row, tuple) or len(row) != 2:
+            continue
+        appt, lead_row = row
+        for candidate_raw in (
+            getattr(lead_row, "contact_phone", None),
+            getattr(lead_row, "customer_phone", None),
+        ):
+            cand = normalize_phone_digits(candidate_raw or "")
+            if len(cand) < 7:
+                continue
+            if cand == target or (
+                len(cand) >= 10 and len(target) >= 10 and cand[-10:] == target[-10:]
+            ):
+                return appt
+    return None
 
 
 async def book_local_appointment(

@@ -113,7 +113,7 @@ export default function PublicQueueTrackerPage() {
         </p>
         <div className="mt-2">
           <Link
-            href={`/b/${encodeURIComponent(slug)}`}
+            href={`/b/${encodeURIComponent(slug)}?mode=chat`}
             className="inline-flex items-center rounded-full border border-[#E5DEC9] bg-white px-3 py-1 text-xs font-medium text-[#1B4332] transition hover:bg-[#F8FBF9]"
           >
             ← Open Assistant Chat

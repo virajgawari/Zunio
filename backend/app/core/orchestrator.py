@@ -56,7 +56,9 @@ from app.core.state_machine import assert_billing_active, is_ai_paused, transiti
 from app.services.gcal import (
     CalendarNotConnectedError,
     GoogleCalendarService,
+    _parse_iso,
     book_local_appointment,
+    find_duplicate_appointment_for_phone,
     find_local_available_slots,
     resolve_service_duration,
 )
@@ -678,49 +680,70 @@ async def _process_inbound_message_impl(
                         transition_lead(lead, LeadState.QUALIFYING)
                     _apply_safe_transition(lead, "SLOT_PROPOSED")
                 elif booking_out.action == "confirm_booking" and booking_out.selected_slot is not None:
-                    svc_name = booking_out.service_name or lead.interested_service or "Appointment"
-                    intake_notes_clean = (booking_out.intake_notes or "").strip()
-                    booking_notes = (
-                        f"Pre-visit intake: {intake_notes_clean}" if intake_notes_clean else None
+                    booking_phone = effective_contact_phone(lead) or (
+                        None if lead.customer_phone.startswith("web_") else lead.customer_phone
                     )
-                    try:
-                        appointment = await cal_svc.book_appointment(
+                    dup_appt = (
+                        await find_duplicate_appointment_for_phone(
                             db,
-                            tenant=tenant,
-                            lead=lead,
-                            slot=booking_out.selected_slot,
-                            service_name=svc_name,
-                            quoted_price=booking_out.quoted_price,
-                            notes=booking_notes,
+                            tenant.id,
+                            phone=booking_phone,
+                            start_time=_parse_iso(booking_out.selected_slot.start_iso),
+                            end_time=_parse_iso(booking_out.selected_slot.end_iso),
                         )
-                    except CalendarNotConnectedError:
-                        appointment = await book_local_appointment(
-                            db,
-                            tenant=tenant,
-                            lead=lead,
-                            slot=booking_out.selected_slot,
-                            service_name=svc_name,
-                            quoted_price=booking_out.quoted_price,
-                            notes=booking_notes,
+                        if booking_phone
+                        else None
+                    )
+                    if dup_appt is not None:
+                        draft_reply = (
+                            "This phone number already has an active booking for that appointment time. "
+                            "If you'd like to change it, please cancel your existing appointment first."
                         )
-                    if is_token_queue or getattr(tenant, "require_booking_approval", False):
-                        active_sess = resolve_active_session(tenant)
-                        contact_phone = effective_contact_phone(lead) or lead.customer_phone
-                        token_notes = f"{svc_name} · {booking_out.selected_slot.start_iso}"
-                        if intake_notes_clean:
-                            token_notes = f"{token_notes} · {intake_notes_clean}"
-                        await request_token(
-                            db,
-                            tenant,
-                            customer_name=lead.customer_name or "Patient",
-                            customer_phone=contact_phone,
-                            session_key=active_sess["key"],
-                            source="web" if lead.customer_phone.startswith("web_") else "whatsapp",
-                            lead_id=lead.id,
-                            notes=token_notes,
+                        lead.proposed_slots = []
+                    else:
+                        svc_name = booking_out.service_name or lead.interested_service or "Appointment"
+                        intake_notes_clean = (booking_out.intake_notes or "").strip()
+                        booking_notes = (
+                            f"Pre-visit intake: {intake_notes_clean}" if intake_notes_clean else None
                         )
-                    lead.proposed_slots = []
-                    _apply_safe_transition(lead, "BOOKED")
+                        try:
+                            appointment = await cal_svc.book_appointment(
+                                db,
+                                tenant=tenant,
+                                lead=lead,
+                                slot=booking_out.selected_slot,
+                                service_name=svc_name,
+                                quoted_price=booking_out.quoted_price,
+                                notes=booking_notes,
+                            )
+                        except CalendarNotConnectedError:
+                            appointment = await book_local_appointment(
+                                db,
+                                tenant=tenant,
+                                lead=lead,
+                                slot=booking_out.selected_slot,
+                                service_name=svc_name,
+                                quoted_price=booking_out.quoted_price,
+                                notes=booking_notes,
+                            )
+                        if is_token_queue or getattr(tenant, "require_booking_approval", False):
+                            active_sess = resolve_active_session(tenant)
+                            contact_phone = effective_contact_phone(lead) or lead.customer_phone
+                            token_notes = f"{svc_name} · {booking_out.selected_slot.start_iso}"
+                            if intake_notes_clean:
+                                token_notes = f"{token_notes} · {intake_notes_clean}"
+                            await request_token(
+                                db,
+                                tenant,
+                                customer_name=lead.customer_name or "Patient",
+                                customer_phone=contact_phone,
+                                session_key=active_sess["key"],
+                                source="web" if lead.customer_phone.startswith("web_") else "whatsapp",
+                                lead_id=lead.id,
+                                notes=token_notes,
+                            )
+                        lead.proposed_slots = []
+                        _apply_safe_transition(lead, "BOOKED")
                 elif booking_out.action == "cancel_booking" and active_appt is not None:
                     active_appt.status = AppointmentStatus.CANCELLED
                     tok_stmt = select(QueueToken).where(

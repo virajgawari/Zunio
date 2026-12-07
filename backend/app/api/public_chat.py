@@ -56,7 +56,9 @@ from app.core.state_machine import BillingInactiveError, transition_lead
 from app.services.gcal import (
     CalendarNotConnectedError,
     GoogleCalendarService,
+    _parse_iso,
     book_local_appointment,
+    find_duplicate_appointment_for_phone,
 )
 from app.services.llm_client import AllProvidersFailedError
 from app.services.notify import (
@@ -67,9 +69,11 @@ from app.services.notify import (
     send_owner_email,
 )
 from app.services.queue import (
+    find_active_token_for_phone,
     get_tenant_sessions,
     request_token,
     resolve_active_session,
+    tenant_local_date,
 )
 from app.services.vision import (
     ALLOWED_IMAGE_MIME_TYPES,
@@ -855,6 +859,32 @@ async def book_public_token(
     slot_human = _format_slot_human(slot.start_iso, tenant.timezone or "Asia/Kolkata")
     combined_notes = f"{service_name} · {slot_human}" + (f" · {reason_clean}" if reason_clean else "")
 
+    active_sess = resolve_active_session(tenant)
+    slot_start = _parse_iso(slot.start_iso)
+    slot_end = _parse_iso(slot.end_iso)
+    dup_appt = await find_duplicate_appointment_for_phone(
+        db,
+        tenant.id,
+        phone=contact_phone,
+        start_time=slot_start,
+        end_time=slot_end,
+    )
+    dup_tok = await find_active_token_for_phone(
+        db,
+        tenant.id,
+        customer_phone=contact_phone,
+        queue_date=tenant_local_date(tenant),
+        session_key=active_sess["key"],
+    )
+    if dup_appt is not None or dup_tok is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "This phone number already has an active booking for this appointment. "
+                "Cancel your existing booking first if you want to change it."
+            ),
+        )
+
     cal_svc = GoogleCalendarService(settings=settings)
     try:
         appt_row = await cal_svc.book_appointment(
@@ -875,7 +905,6 @@ async def book_public_token(
             notes=combined_notes,
         )
 
-    active_sess = resolve_active_session(tenant)
     await request_token(
         db,
         tenant,

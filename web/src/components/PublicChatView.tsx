@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { safeUrl } from "@/lib/safeUrl";
 import { Linkify } from "@/components/chat/Linkify";
 import { AttachmentCards } from "@/components/chat/AttachmentCards";
@@ -45,10 +46,15 @@ export function isValidMobile(raw: string): boolean {
 export function PublicChatView({
   slug,
   embedded = false,
+  initialMode,
 }: {
   slug: string;
   embedded?: boolean;
+  initialMode?: "choose" | "chat";
 }) {
+  const [entryMode, setEntryMode] = useState<"choose" | "chat">(
+    embedded || initialMode === "chat" ? "chat" : "choose"
+  );
   const [business, setBusiness] = useState<PublicBusinessProfile | null>(null);
   const [visitorToken, setVisitorToken] = useState<string>("");
   const [customerName, setCustomerName] = useState<string>("");
@@ -131,6 +137,16 @@ export function PublicChatView({
         setPhoneInput(history.contact_phone);
       }
       setOwnerNotified(history.owner_notified);
+      if (
+        embedded ||
+        initialMode === "chat" ||
+        profile.booking_enabled === false ||
+        history.messages.length > 0 ||
+        history.queue_token ||
+        history.appointment
+      ) {
+        setEntryMode("chat");
+      }
     } catch (err) {
       setError(
         err instanceof ApiError
@@ -140,7 +156,7 @@ export function PublicChatView({
     } finally {
       setLoading(false);
     }
-  }, [slug]);
+  }, [slug, embedded, initialMode]);
 
   useEffect(() => {
     void bootstrap();
@@ -345,6 +361,83 @@ export function PublicChatView({
 
   const websiteHref = safeUrl(business.website_url);
 
+  if (entryMode === "choose") {
+    return (
+      <div
+        data-testid="qr-entry-chooser"
+        className="flex min-h-dvh w-full items-center justify-center bg-[#FAF9F6] px-4 py-8"
+      >
+        <div className="w-full max-w-md rounded-3xl border border-[#EAE5DC] bg-white p-6 shadow-xs sm:p-8">
+          <div className="flex flex-col items-center text-center">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#1B4332] font-display text-lg font-semibold text-white">
+              {initials(business.business_name)}
+            </div>
+            <h1 className="mt-4 font-display text-2xl font-semibold text-[#1F1C18]">
+              {business.business_name}
+            </h1>
+            <p className="mt-1 flex items-center gap-1.5 text-xs capitalize text-[#6B645C]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#2D6A4F]" />
+              {business.business_category}
+            </p>
+            {business.welcome_message && (
+              <p className="mt-3 text-sm leading-relaxed text-[#4E4842]">
+                {business.welcome_message}
+              </p>
+            )}
+          </div>
+
+          <div className="mt-6 space-y-3">
+            <Link
+              href={`/q/${encodeURIComponent(slug)}`}
+              data-testid="choose-token-btn"
+              className="flex w-full items-center justify-between gap-3 rounded-2xl bg-[#1B4332] px-5 py-4 text-left text-white shadow-xs transition-colors hover:bg-[#143326]"
+            >
+              <div>
+                <p className="text-sm font-semibold">Get Appointment Token</p>
+                <p className="mt-0.5 text-xs text-white/80">
+                  Join the live queue or request your token now
+                </p>
+              </div>
+              <span className="text-lg" aria-hidden="true">
+                →
+              </span>
+            </Link>
+
+            <button
+              type="button"
+              data-testid="choose-chat-btn"
+              onClick={() => setEntryMode("chat")}
+              className="flex w-full items-center justify-between gap-3 rounded-2xl border border-[#E2D9CE] bg-[#FAF9F6] px-5 py-4 text-left text-[#1F1C18] transition-colors hover:border-[#1B4332]/40 hover:bg-white"
+            >
+              <div>
+                <p className="text-sm font-semibold">Chat with AI Assistant</p>
+                <p className="mt-0.5 text-xs text-[#6B645C]">
+                  Ask about services, prices, timings, or book a specific time
+                </p>
+              </div>
+              <span className="text-lg text-[#1B4332]" aria-hidden="true">
+                →
+              </span>
+            </button>
+          </div>
+
+          {websiteHref && (
+            <div className="mt-5 text-center">
+              <a
+                href={websiteHref}
+                target="_blank"
+                rel="noopener noreferrer nofollow"
+                className="text-xs font-medium text-[#1B4332] underline-offset-2 hover:underline"
+              >
+                Visit website ↗
+              </a>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-dvh w-full flex-col bg-[#FAF9F6]">
       {/* Slim Full-Width Top Header */}
@@ -371,6 +464,14 @@ export function PublicChatView({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            {!embedded && business.booking_enabled !== false && (
+              <Link
+                href={`/q/${encodeURIComponent(slug)}`}
+                className="inline-flex min-h-9 items-center rounded-full border border-[#1B4332]/25 bg-[#F4F8F5] px-3 text-xs font-semibold text-[#1B4332] transition-colors hover:bg-[#E7F0EA]"
+              >
+                Get Token
+              </Link>
+            )}
             {websiteHref && (
               <a
                 href={websiteHref}
