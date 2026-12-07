@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { safeUrl } from "@/lib/safeUrl";
 import { Linkify } from "@/components/chat/Linkify";
 import { AttachmentCards } from "@/components/chat/AttachmentCards";
@@ -32,6 +33,13 @@ function starterPrompts(b: {
   return out;
 }
 
+const TOKEN_REDIRECT_RE =
+  /\b(my\s+token|token\s*(number|no\.?|status|id|#)|where\s+is\s+(my\s+)?token|what(?:'s|\s+is)\s+(my\s+)?token|show\s+(me\s+)?(my\s+)?token|check\s+(my\s+)?token|see\s+(my\s+)?token|view\s+(my\s+)?token|get\s+(a\s+|my\s+)?token|want\s+(a\s+|my\s+)?token|need\s+(a\s+|my\s+)?token|book\s+(a\s+)?token|request\s+(a\s+)?token)\b/i;
+
+export function isTokenRedirectQuery(text: string): boolean {
+  return TOKEN_REDIRECT_RE.test(text.trim());
+}
+
 /** Mirrors backend app/core/phone.normalize_phone closely enough for instant feedback. */
 export function isValidMobile(raw: string): boolean {
   let s = raw.trim().replace(/[\s\-().]/g, "");
@@ -52,6 +60,7 @@ export function PublicChatView({
   embedded?: boolean;
   initialMode?: "choose" | "chat";
 }) {
+  const router = useRouter();
   const [entryMode, setEntryMode] = useState<"choose" | "chat">(
     embedded || initialMode === "chat" ? "chat" : "choose"
   );
@@ -81,6 +90,19 @@ export function PublicChatView({
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const persistQueuePhone = useCallback(
+    (phone: string | null | undefined) => {
+      const cleaned = (phone ?? "").trim();
+      if (!cleaned) return;
+      try {
+        window.localStorage.setItem(`zl_queue_phone_${slug}`, cleaned);
+      } catch {
+        // Ignore storage restrictions inside sandboxed iframes
+      }
+    },
+    [slug]
+  );
 
   const clearStagedImage = useCallback(() => {
     setStagedImage(null);
@@ -142,6 +164,7 @@ export function PublicChatView({
       setContactPhone(history.contact_phone);
       if (history.contact_phone) {
         setPhoneInput(history.contact_phone);
+        persistQueuePhone(history.contact_phone);
       }
       setOwnerNotified(history.owner_notified);
       if (
@@ -225,6 +248,15 @@ export function PublicChatView({
     const imageToSend = overrideMessage ? null : stagedImage;
     if ((!text && !imageToSend) || !visitorToken || sending) return;
 
+    if (!imageToSend && !embedded && business?.booking_enabled !== false && isTokenRedirectQuery(text)) {
+      persistQueuePhone(contactPhone || phoneInput.trim());
+      if (!overrideMessage) {
+        setInputText("");
+      }
+      router.push(`/q/${encodeURIComponent(slug)}`);
+      return;
+    }
+
     setSending(true);
     setError(null);
     if (!overrideMessage) {
@@ -272,6 +304,9 @@ export function PublicChatView({
       setAppointment(res.appointment);
       setQueueToken(res.queue_token ?? null);
       setContactPhone(res.contact_phone);
+      if (res.queue_token && res.contact_phone) {
+        persistQueuePhone(res.contact_phone);
+      }
       setOwnerNotified(res.owner_notified);
       if (res.customer_name) {
         setCustomerName(res.customer_name);
@@ -311,6 +346,7 @@ export function PublicChatView({
       setAppointment(res.appointment);
       setQueueToken(res.queue_token ?? null);
       setContactPhone(res.contact_phone);
+      persistQueuePhone(res.contact_phone || phoneInput.trim());
       setVisitReason("");
     } catch (err) {
       setError(
@@ -555,6 +591,15 @@ export function PublicChatView({
                     : `Token #${queueToken.token_number ?? "—"} · ${queueToken.status}`}
                 </p>
               </div>
+            )}
+            {!embedded && (
+              <Link
+                href={`/q/${encodeURIComponent(slug)}`}
+                data-testid="live-token-view-link"
+                className="inline-flex shrink-0 items-center rounded-full border border-current/25 bg-white/85 px-3 py-1 text-[11px] font-semibold text-[#1B4332] transition-colors hover:bg-white"
+              >
+                View Live Token →
+              </Link>
             )}
           </div>
         </div>
