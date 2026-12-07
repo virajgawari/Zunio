@@ -434,3 +434,54 @@ ALTER TABLE tenants ADD COLUMN IF NOT EXISTS escalation_contact_name TEXT;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS escalation_contact_phone TEXT;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS escalation_contact_email TEXT;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS continue_chat_on_no_context BOOLEAN NOT NULL DEFAULT TRUE;
+
+-- -----------------------------------------------------------------------------
+-- 9. Unified Clinic Booking: Token Queue Mode & Day Calendar Approvals
+-- -----------------------------------------------------------------------------
+
+DO $$ BEGIN
+    ALTER TYPE appointment_status ADD VALUE IF NOT EXISTS 'pending_approval';
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS booking_mode TEXT NOT NULL DEFAULT 'time_slots';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS require_booking_approval BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS queue_sessions JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS avg_token_minutes INTEGER NOT NULL DEFAULT 10;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS queue_notify_ahead JSONB NOT NULL DEFAULT '[3, 1]'::jsonb;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS queue_paused BOOLEAN NOT NULL DEFAULT FALSE;
+
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_tenants_booking_mode') THEN
+        ALTER TABLE tenants
+            ADD CONSTRAINT ck_tenants_booking_mode
+            CHECK (booking_mode IN ('time_slots', 'token_queue'));
+    END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS queue_tokens (
+    id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id               UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    lead_id                 UUID REFERENCES leads(id) ON DELETE SET NULL,
+    queue_date              DATE NOT NULL,
+    session_key             TEXT NOT NULL DEFAULT 'default',
+    token_number            INTEGER,
+    status                  TEXT NOT NULL DEFAULT 'pending_approval'
+                            CHECK (status IN ('pending_approval', 'waiting', 'called', 'served', 'skipped', 'cancelled')),
+    source                  TEXT NOT NULL DEFAULT 'web'
+                            CHECK (source IN ('whatsapp', 'web', 'walkin')),
+    customer_name           TEXT NOT NULL,
+    customer_phone          TEXT NOT NULL,
+    notes                   TEXT,
+    notified_approaching_at TIMESTAMPTZ,
+    notified_next_at        TIMESTAMPTZ,
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_queue_tokens_tenant_date_session
+    ON queue_tokens (tenant_id, queue_date, session_key, status);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_queue_tokens_number
+    ON queue_tokens (tenant_id, queue_date, session_key, token_number)
+    WHERE token_number IS NOT NULL;

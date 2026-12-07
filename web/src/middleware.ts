@@ -7,6 +7,7 @@ const PUBLIC_EXEMPT_PREFIXES = [
   "/api/webhooks/",
   "/api/public/",
   "/b/",
+  "/q/",
   "/embed/",
 ];
 

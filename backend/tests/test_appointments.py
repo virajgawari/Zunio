@@ -75,7 +75,10 @@ class _ApptDB:
                     for a in self.appointments
                     if (aid is None or a.id == aid)
                     and (tid is None or a.tenant_id == tid)
-                    and (st is None or a.status == st)
+                    and (
+                        st is None
+                        or (a.status in st if isinstance(st, (list, tuple, set)) else a.status == st)
+                    )
                 ]
             )
 

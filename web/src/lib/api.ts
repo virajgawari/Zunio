@@ -418,7 +418,97 @@ export interface PublicChatMessageResponse {
 }
 
 export type AppointmentKind = "booking" | "block";
-export type AppointmentStatus = "confirmed" | "cancelled" | "rescheduled";
+export type AppointmentStatus = "pending_approval" | "confirmed" | "cancelled" | "rescheduled";
+export type BookingMode = "time_slots" | "token_queue";
+
+export interface DaySlotItem {
+  start_iso: string;
+  end_iso: string;
+}
+
+export interface DayCalendarResponse {
+  timezone: string;
+  date: string;
+  working_window: string[] | null;
+  capacity: number;
+  appointments: OwnerAppointmentItem[];
+  open_slots: DaySlotItem[];
+}
+
+export interface QueueSessionItem {
+  key: string;
+  label: string;
+  start: string;
+  end: string;
+  max_tokens: number;
+}
+
+export interface QueueTokenItem {
+  id: string;
+  queue_date: string;
+  session_key: string;
+  token_number: number | null;
+  status: string;
+  source: string;
+  customer_name: string;
+  customer_phone: string;
+  notes: string | null;
+  created_at: string;
+}
+
+export interface QueueAlertItem {
+  token_id: string;
+  token_number: number;
+  customer_name: string;
+  customer_phone: string;
+  alert_type: string;
+  people_ahead: number;
+  message_text: string;
+  wa_me_url: string;
+  sent_via_cloud_api: boolean;
+}
+
+export interface QueueSnapshotResponse {
+  tenant_id: string;
+  business_name: string;
+  public_slug: string | null;
+  booking_mode: BookingMode | string;
+  queue_date: string;
+  session_key: string;
+  session_label: string;
+  sessions: QueueSessionItem[];
+  avg_token_minutes: number;
+  queue_paused: boolean;
+  whatsapp_connected: boolean;
+  now_serving: QueueTokenItem | null;
+  waiting: QueueTokenItem[];
+  pending: QueueTokenItem[];
+  served_count: number;
+  skipped_count: number;
+}
+
+export interface PublicQueueResponse {
+  business_name: string;
+  public_slug: string;
+  booking_mode: BookingMode | string;
+  queue_date: string;
+  session_key: string;
+  session_label: string;
+  sessions: QueueSessionItem[];
+  now_serving_number: number | null;
+  waiting_count: number;
+  est_wait_minutes: number;
+  avg_token_minutes: number;
+  queue_paused: boolean;
+  my_token: {
+    id: string;
+    status: string;
+    token_number: number | null;
+    session_key: string;
+    people_ahead: number | null;
+    est_wait_minutes: number | null;
+  } | null;
+}
 
 export interface OwnerAppointmentItem {
   id: string;
@@ -962,6 +1052,115 @@ export const api = {
   ) =>
     request<OwnerAppointmentItem>(`/api/dashboard/${tenantId}/appointments/${appointmentId}`, {
       method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  getDayCalendar: (tenantId: string, params?: { date?: string; duration_minutes?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.date) qs.set("date", params.date);
+    if (params?.duration_minutes) qs.set("duration_minutes", String(params.duration_minutes));
+    const suffix = qs.toString() ? `?${qs}` : "";
+    return request<DayCalendarResponse>(`/api/dashboard/${tenantId}/appointments/day${suffix}`);
+  },
+
+  approveAppointment: (tenantId: string, appointmentId: string) =>
+    request<OwnerAppointmentItem>(
+      `/api/dashboard/${tenantId}/appointments/${appointmentId}/approve`,
+      { method: "POST" }
+    ),
+
+  getDeskQueue: (tenantId: string, params?: { queue_date?: string; session_key?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.queue_date) qs.set("queue_date", params.queue_date);
+    if (params?.session_key) qs.set("session_key", params.session_key);
+    const suffix = qs.toString() ? `?${qs}` : "";
+    return request<QueueSnapshotResponse>(`/api/desk/${tenantId}/queue${suffix}`);
+  },
+
+  updateDeskConfig: (
+    tenantId: string,
+    payload: {
+      booking_mode?: BookingMode;
+      require_booking_approval?: boolean;
+      avg_token_minutes?: number;
+      queue_paused?: boolean;
+      queue_sessions?: QueueSessionItem[];
+    }
+  ) =>
+    request<QueueSnapshotResponse>(`/api/desk/${tenantId}/config`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  approveDeskToken: (tenantId: string, tokenId: string) =>
+    request<{ token: QueueTokenItem; alert: QueueAlertItem }>(
+      `/api/desk/${tenantId}/tokens/${tokenId}/approve`,
+      { method: "POST" }
+    ),
+
+  rejectDeskToken: (tenantId: string, tokenId: string) =>
+    request<QueueTokenItem>(`/api/desk/${tenantId}/tokens/${tokenId}/reject`, {
+      method: "POST",
+    }),
+
+  skipDeskToken: (tenantId: string, tokenId: string) =>
+    request<QueueTokenItem>(`/api/desk/${tenantId}/tokens/${tokenId}/skip`, {
+      method: "POST",
+    }),
+
+  createDeskWalkin: (
+    tenantId: string,
+    payload: {
+      customer_name: string;
+      customer_phone: string;
+      session_key?: string;
+      queue_date?: string;
+      notes?: string;
+    }
+  ) =>
+    request<{ token: QueueTokenItem; wa_me_url: string }>(
+      `/api/desk/${tenantId}/tokens/walkin`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  advanceDeskQueue: (
+    tenantId: string,
+    payload?: { queue_date?: string; session_key?: string }
+  ) =>
+    request<{ snapshot: QueueSnapshotResponse; alerts: QueueAlertItem[] }>(
+      `/api/desk/${tenantId}/queue/next`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload ?? {}),
+      }
+    ),
+
+  getPublicQueue: (slug: string, params?: { session_key?: string; phone?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.session_key) qs.set("session_key", params.session_key);
+    if (params?.phone) qs.set("phone", params.phone);
+    const suffix = qs.toString() ? `?${qs}` : "";
+    return request<PublicQueueResponse>(
+      `/api/public/${encodeURIComponent(slug)}/queue${suffix}`
+    );
+  },
+
+  requestPublicToken: (
+    slug: string,
+    payload: { customer_name: string; customer_phone: string; session_key?: string; notes?: string }
+  ) =>
+    request<{
+      token_id: string;
+      status: string;
+      session_key: string;
+      session_label: string;
+      queue_date: string;
+      clinic_wa_me_url: string | null;
+    }>(`/api/public/${encodeURIComponent(slug)}/queue/request`, {
+      method: "POST",
       body: JSON.stringify(payload),
     }),
 };

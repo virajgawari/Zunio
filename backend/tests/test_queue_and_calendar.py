@@ -1,0 +1,463 @@
+"""Tests for Live Token Queue Mode, Dual WhatsApp Alerts, Day Calendar, and Orchestrator."""
+
+from __future__ import annotations
+
+import os
+import sys
+import uuid
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pytest
+from fastapi.testclient import TestClient
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@localhost:5432/test")
+os.environ.setdefault("SECRET_KEY", "test-secret-key-at-least-32-chars-long")
+os.environ.setdefault("CRON_SECRET", "test-cron-secret")
+
+from app.agents.schemas import BookingOutput, CriticOutput, RouterOutput
+from app.core.auth import AuthClaims, require_tenant_owner
+from app.core.db import get_db
+from app.core.models import (
+    Appointment,
+    AppointmentStatus,
+    AutomationMode,
+    Lead,
+    LeadState,
+    Message,
+    PlanStatus,
+    QueueToken,
+    QueueTokenStatus,
+    Tenant,
+)
+from app.core.orchestrator import process_inbound_message
+from app.core.rate_limit import rate_limiter
+from app.main import create_app
+from app.services import queue as queue_svc
+
+IST = ZoneInfo("Asia/Kolkata")
+
+
+class _FakeResult:
+    def __init__(self, items: list[Any], scalar_value: Any = None) -> None:
+        self._items = items
+        self._scalar = scalar_value
+
+    def scalar_one_or_none(self) -> Any:
+        if self._scalar is not None:
+            return self._scalar
+        return self._items[0] if self._items else None
+
+    def scalars(self) -> "_FakeResult":
+        return self
+
+    def all(self) -> list[Any]:
+        return list(self._items)
+
+    def first(self) -> Any:
+        return self._items[0] if self._items else None
+
+
+class _QueueAndCalDB:
+    def __init__(self, tenants: list[Tenant]) -> None:
+        self.tenants = list(tenants)
+        self.tokens: list[QueueToken] = []
+        self.appointments: list[Appointment] = []
+        self.messages: list[Message] = []
+
+    def add(self, obj: object) -> None:
+        if isinstance(obj, QueueToken):
+            if obj.created_at is None:
+                obj.created_at = datetime.now(timezone.utc)
+            self.tokens.append(obj)
+        elif isinstance(obj, Appointment):
+            self.appointments.append(obj)
+        elif isinstance(obj, Message):
+            self.messages.append(obj)
+
+    async def flush(self) -> None:
+        return None
+
+    async def commit(self) -> None:
+        return None
+
+    async def execute(self, stmt: Any) -> _FakeResult:
+        sql = str(stmt)
+        params = stmt.compile().params
+
+        if "FROM tenants" in sql:
+            slug = next((v for k, v in params.items() if "public_slug" in k), None)
+            if slug is not None:
+                return _FakeResult([t for t in self.tenants if t.public_slug == slug])
+            tid = next((v for k, v in params.items() if k.startswith("id")), None)
+            return _FakeResult([t for t in self.tenants if tid is None or t.id == tid])
+
+        if "max(queue_tokens.token_number)" in sql:
+            tid = next((v for k, v in params.items() if "tenant_id" in k), None)
+            qdate = next((v for k, v in params.items() if "queue_date" in k), None)
+            skey = next((v for k, v in params.items() if "session_key" in k), None)
+            nums = [
+                t.token_number
+                for t in self.tokens
+                if (tid is None or t.tenant_id == tid)
+                and (qdate is None or t.queue_date == qdate)
+                and (skey is None or t.session_key == skey)
+                and t.token_number is not None
+            ]
+            return _FakeResult([], scalar_value=max(nums) if nums else None)
+
+        if "FROM queue_tokens" in sql:
+            tok_id = next((v for k, v in params.items() if k.startswith("id")), None)
+            tid = next((v for k, v in params.items() if "tenant_id" in k), None)
+            qdate = next((v for k, v in params.items() if "queue_date" in k), None)
+            skey = next((v for k, v in params.items() if "session_key" in k), None)
+            cphone = next((v for k, v in params.items() if "customer_phone" in k), None)
+            st = next((v for k, v in params.items() if k.startswith("status")), None)
+            rows = [
+                t
+                for t in self.tokens
+                if (tok_id is None or t.id == tok_id)
+                and (tid is None or t.tenant_id == tid)
+                and (qdate is None or t.queue_date == qdate)
+                and (skey is None or t.session_key == skey)
+                and (cphone is None or t.customer_phone == cphone)
+                and (
+                    st is None
+                    or (t.status in st if isinstance(st, (list, tuple, set)) else t.status == st)
+                )
+            ]
+            # Handle status != 'cancelled' in get_public_queue
+            if "!= :" in sql:
+                excl = next((v for k, v in params.items() if k.startswith("status")), None)
+                rows = [t for t in self.tokens if (tid is None or t.tenant_id == tid) and (qdate is None or t.queue_date == qdate) and (skey is None or t.session_key == skey) and (cphone is None or t.customer_phone == cphone) and t.status != excl]
+            return _FakeResult(rows)
+
+        if "FROM appointments" in sql:
+            aid = next((v for k, v in params.items() if k.startswith("id")), None)
+            tid = next((v for k, v in params.items() if "tenant_id" in k), None)
+            st = next((v for k, v in params.items() if k.startswith("status")), None)
+            return _FakeResult(
+                [
+                    a
+                    for a in self.appointments
+                    if (aid is None or a.id == aid)
+                    and (tid is None or a.tenant_id == tid)
+                    and (
+                        st is None
+                        or (a.status in st if isinstance(st, (list, tuple, set)) else a.status == st)
+                    )
+                ]
+            )
+
+        return _FakeResult([])
+
+
+def _make_clinic(name: str = "Arogya Clinic", slug: str = "arogya") -> Tenant:
+    return Tenant(
+        id=uuid.uuid4(),
+        business_name=name,
+        business_category="clinic",
+        timezone="Asia/Kolkata",
+        owner_name="Dr. Sharma",
+        owner_email=f"{slug}@example.com",
+        owner_whatsapp_phone="+919820012345",
+        public_slug=slug,
+        working_hours={"mon": ["10:00", "13:00"], "tue": ["10:00", "13:00"], "wed": ["10:00", "13:00"], "thu": ["10:00", "13:00"], "fri": ["10:00", "13:00"], "sat": ["10:00", "13:00"], "sun": ["10:00", "13:00"]},
+        automation_mode=AutomationMode.AUTOPILOT,
+        plan_status=PlanStatus.ACTIVE,
+        booking_mode="token_queue",
+        avg_token_minutes=7,
+        queue_sessions=[
+            {"key": "morning", "label": "Morning OPD", "start": "10:00", "end": "13:00", "max_tokens": 40}
+        ],
+        queue_notify_ahead=[3, 1],
+    )
+
+
+def _client_for(db: _QueueAndCalDB, owner_tenant: Tenant) -> TestClient:
+    app = create_app()
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[require_tenant_owner] = lambda: AuthClaims(
+        sub=owner_tenant.owner_email,
+        email=owner_tenant.owner_email,
+        role="vendor",
+        tenant_id=str(owner_tenant.id),
+        iat=0,
+        exp=9_999_999_999,
+    )
+    return TestClient(app)
+
+
+# ---------------------------------------------------------------------------
+# Token Queue Flow: Request -> Approve -> Next -> Dual Alerts -> PII Safety
+# ---------------------------------------------------------------------------
+
+
+def test_token_queue_approve_and_next_alerts() -> None:
+    rate_limiter.reset()
+    clinic = _make_clinic()
+    db = _QueueAndCalDB([clinic])
+    client = _client_for(db, clinic)
+
+    # 1. Five patients request tokens from public link -> all start as pending_approval with no number
+    token_ids: list[str] = []
+    for idx, (pname, phone) in enumerate(
+        [
+            ("Ramesh", "9820000001"),
+            ("Suresh", "9820000002"),
+            ("Priya", "9820000003"),
+            ("Anjali", "9820000004"),
+            ("Vikram", "9820000005"),
+        ]
+    ):
+        res = client.post(
+            f"/api/public/{clinic.public_slug}/queue/request",
+            json={"customer_name": pname, "customer_phone": phone, "session_key": "morning"},
+        )
+        assert res.status_code == 201, res.text
+        body = res.json()
+        assert body["status"] == "pending_approval"
+        assert body["clinic_wa_me_url"].startswith("https://wa.me/")
+        token_ids.append(body["token_id"])
+
+    # Public queue tracker must NOT expose other patients' names/phones
+    pub = client.get(f"/api/public/{clinic.public_slug}/queue?session_key=morning")
+    assert pub.status_code == 200
+    pub_json = pub.json()
+    assert pub_json["now_serving_number"] is None
+    assert pub_json["waiting_count"] == 0
+    assert pub_json["my_token"] is None
+
+    # 2. Receptionist approves all 5 -> sequential tokens #1..#5 assigned + wa.me links returned
+    for expected_num, tid in enumerate(token_ids, start=1):
+        app_res = client.post(f"/api/desk/{clinic.id}/tokens/{tid}/approve")
+        assert app_res.status_code == 200, app_res.text
+        app_body = app_res.json()
+        assert app_body["token"]["token_number"] == expected_num
+        assert app_body["token"]["status"] == "waiting"
+        assert f"Token #{expected_num}" in app_body["alert"]["message_text"]
+        assert app_body["alert"]["sent_via_cloud_api"] is False
+        assert app_body["alert"]["wa_me_url"].startswith("https://wa.me/")
+
+    # 3. Receptionist taps "Next Patient" -> #1 called, #2 (1 ahead) & #4 (3 ahead) alerted!
+    nxt = client.post(f"/api/desk/{clinic.id}/queue/next", json={"session_key": "morning"})
+    assert nxt.status_code == 200, nxt.text
+    nxt_body = nxt.json()
+    assert nxt_body["snapshot"]["now_serving"]["token_number"] == 1
+    assert len(nxt_body["snapshot"]["waiting"]) == 4
+
+    alert_nums = {(a["token_number"], a["people_ahead"]) for a in nxt_body["alerts"]}
+    assert (1, 0) in alert_nums
+    assert (2, 1) in alert_nums
+    assert (4, 3) in alert_nums
+
+    # 4. Public tracker with patient #4's phone shows their exact countdown
+    pub4 = client.get(
+        f"/api/public/{clinic.public_slug}/queue?session_key=morning&phone=9820000004"
+    )
+    assert pub4.status_code == 200
+    assert pub4.json()["my_token"]["token_number"] == 4
+    assert pub4.json()["my_token"]["people_ahead"] == 3
+    assert pub4.json()["my_token"]["est_wait_minutes"] == 21  # 3 * 7 min
+
+
+def test_walkin_pause_and_skip() -> None:
+    rate_limiter.reset()
+    clinic = _make_clinic()
+    db = _QueueAndCalDB([clinic])
+    client = _client_for(db, clinic)
+
+    # Walk-in immediately gets token #1 in waiting
+    w = client.post(
+        f"/api/desk/{clinic.id}/tokens/walkin",
+        json={"customer_name": "Walkin Guy", "customer_phone": "9811112222", "session_key": "morning"},
+    )
+    assert w.status_code == 201
+    assert w.json()["token"]["token_number"] == 1
+    assert w.json()["token"]["status"] == "waiting"
+
+    # Pause queue blocks public requests
+    p = client.patch(f"/api/desk/{clinic.id}/config", json={"queue_paused": True})
+    assert p.status_code == 200
+    assert p.json()["queue_paused"] is True
+
+    blocked = client.post(
+        f"/api/public/{clinic.public_slug}/queue/request",
+        json={"customer_name": "Blocked", "customer_phone": "9811113333"},
+    )
+    assert blocked.status_code == 409
+
+    # Skip token #1
+    sk = client.post(f"/api/desk/{clinic.id}/tokens/{w.json()['token']['id']}/skip")
+    assert sk.status_code == 200
+    assert sk.json()["status"] == "skipped"
+
+
+@pytest.mark.asyncio
+async def test_cloud_api_alert_dispatch_when_connected() -> None:
+    clinic = _make_clinic()
+    clinic.whatsapp_phone_id = "123456789"
+    clinic.whatsapp_access_token = "meta-secret-token"
+    db = _QueueAndCalDB([clinic])
+
+    sent_calls: list[dict[str, str]] = []
+
+    class _FakeWAClient:
+        async def send_text_message(
+            self, *, phone_number_id: str, access_token: str, to_phone: str, body: str
+        ) -> str:
+            sent_calls.append({"to": to_phone, "body": body})
+            return "wamid.test"
+
+    req = await queue_svc.request_token(
+        db,
+        clinic,
+        customer_name="Meera",
+        customer_phone="+919820099999",
+        session_key="morning",
+        source="whatsapp",
+    )
+    tok, alert = await queue_svc.approve_token(
+        db, clinic, req.id, web_base_url="https://app.example.com", whatsapp_client=_FakeWAClient()  # type: ignore[arg-type]
+    )
+    assert tok.token_number == 1
+    assert alert.sent_via_cloud_api is True
+    assert len(sent_calls) == 1
+    assert "Token #1" in sent_calls[0]["body"]
+
+
+# ---------------------------------------------------------------------------
+# Day Calendar & Pending Approval Appointments
+# ---------------------------------------------------------------------------
+
+
+def test_day_calendar_and_appointment_approval() -> None:
+    clinic = _make_clinic()
+    clinic.booking_mode = "time_slots"
+    db = _QueueAndCalDB([clinic])
+    client = _client_for(db, clinic)
+
+    tomorrow = (datetime.now(IST) + timedelta(days=1)).date()
+    pending_appt = Appointment(
+        id=uuid.uuid4(),
+        tenant_id=clinic.id,
+        lead_id=None,
+        kind="booking",
+        source="ai",
+        customer_name="Kiran",
+        customer_phone="+919820055555",
+        service_name="Consultation",
+        start_time=datetime(tomorrow.year, tomorrow.month, tomorrow.day, 10, 0, tzinfo=IST),
+        end_time=datetime(tomorrow.year, tomorrow.month, tomorrow.day, 10, 30, tzinfo=IST),
+        status=AppointmentStatus.PENDING_APPROVAL,
+    )
+    db.appointments.append(pending_appt)
+
+    day_res = client.get(
+        f"/api/dashboard/{clinic.id}/appointments/day?date={tomorrow.isoformat()}&duration_minutes=30"
+    )
+    assert day_res.status_code == 200, day_res.text
+    day_body = day_res.json()
+    assert len(day_body["appointments"]) == 1
+    assert day_body["appointments"][0]["status"] == "pending_approval"
+
+    # 10:00-10:30 must NOT appear in open_slots while pending_approval
+    open_starts = {s["start_iso"][11:16] for s in day_body["open_slots"]}
+    assert "10:00" not in open_starts
+    assert "10:30" in open_starts
+
+    # Receptionist approves it -> confirmed
+    ap_res = client.post(
+        f"/api/dashboard/{clinic.id}/appointments/{pending_appt.id}/approve"
+    )
+    assert ap_res.status_code == 200
+    assert ap_res.json()["status"] == "confirmed"
+
+
+# ---------------------------------------------------------------------------
+# Orchestrator Token Queue Integration
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_token_queue_creates_pending_token() -> None:
+    clinic = _make_clinic()
+    db = _QueueAndCalDB([clinic])
+    lead = Lead(
+        id=uuid.uuid4(),
+        tenant_id=clinic.id,
+        customer_phone="+919820077777",
+        customer_name="Asha",
+        state=LeadState.QUALIFYING,
+        preferred_language="en",
+    )
+
+    class _FakeLLM:
+        async def generate_structured(self, *, response_schema: Any, **kwargs: Any) -> Any:
+            from app.services.llm_client import LLMResult
+
+            if response_schema is RouterOutput:
+                return LLMResult(
+                    data=RouterOutput(
+                        intent="booking_request",
+                        sentiment="neutral",
+                        detected_language="en",
+                        target_agent="3_booking",
+                        extracted_service="Consultation",
+                    ),
+                    provider="fake",
+                    model="fake",
+                    token_usage={},
+                )
+            if response_schema is BookingOutput:
+                from app.agents.schemas import TimeSlot
+
+                now_slot = TimeSlot(
+                    start_iso="2026-12-08T10:00:00+05:30",
+                    end_iso="2026-12-08T10:30:00+05:30",
+                )
+                return LLMResult(
+                    data=BookingOutput(
+                        action="confirm_booking",
+                        draft_reply="I have requested a Morning OPD token for you. Reception will confirm your token number shortly.",
+                        selected_slot=now_slot,
+                        service_name="Consultation",
+                        next_state="BOOKED",
+                    ),
+                    provider="fake",
+                    model="fake",
+                    token_usage={},
+                )
+            return LLMResult(
+                data=CriticOutput(
+                    approved=True,
+                    violation_type="none",
+                    reason="ok",
+                    should_escalate=False,
+                ),
+                provider="fake",
+                model="fake",
+                token_usage={},
+            )
+
+    res = await process_inbound_message(
+        db,  # type: ignore[arg-type]
+        tenant=clinic,
+        lead=lead,
+        message_text="Book me a token for morning OPD",
+        recent_history=[],
+        llm_client=_FakeLLM(),  # type: ignore[arg-type]
+        chunk_retriever=lambda _db, _tid, _q: _async_empty(),  # type: ignore[arg-type]
+    )
+    assert res.lead_state == LeadState.BOOKED
+    assert len(db.tokens) == 1
+    assert db.tokens[0].status == QueueTokenStatus.PENDING_APPROVAL.value
+    assert db.tokens[0].token_number is None
+    assert db.tokens[0].source == "whatsapp"
+
+
+async def _async_empty() -> list[Any]:
+    return []

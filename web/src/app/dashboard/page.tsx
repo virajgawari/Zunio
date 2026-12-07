@@ -467,6 +467,12 @@ function DashboardContent() {
               </>
             )}
             <Link
+              href="/desk"
+              className="rounded-full bg-[#1B4332] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#143326]"
+            >
+              Token Desk
+            </Link>
+            <Link
               href={`/chat?tenant=${overview.tenant.id}`}
               className="rounded-full border border-[#E2D9CE] bg-white px-3.5 py-1.5 text-xs font-medium text-[#3D3832] transition-colors hover:bg-[#FCFBF9]"
             >

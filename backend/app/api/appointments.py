@@ -7,7 +7,7 @@ slot finder (``app.services.gcal.db_busy_intervals``) excludes them. Cancelling 
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -21,7 +21,14 @@ from app.core.auth import AuthClaims, require_tenant_owner
 from app.core.db import get_db
 from app.core.models import Appointment, AppointmentStatus, Lead, Tenant
 from app.core.phone import effective_contact_phone, normalize_phone
-from app.services.gcal import BusyInterval, slot_has_room, tenant_capacity
+from app.services.gcal import (
+    BusyInterval,
+    DEFAULT_WORKING_HOURS,
+    WEEKDAY_KEYS,
+    find_local_available_slots,
+    slot_has_room,
+    tenant_capacity,
+)
 
 router = APIRouter(prefix="/api/dashboard", tags=["appointments"])
 
@@ -53,6 +60,20 @@ class OwnerAppointmentItem(BaseModel):
 class AppointmentListResponse(BaseModel):
     timezone: str
     items: list[OwnerAppointmentItem]
+
+
+class DaySlotItem(BaseModel):
+    start_iso: str
+    end_iso: str
+
+
+class DayCalendarResponse(BaseModel):
+    timezone: str
+    date: date
+    working_window: list[str] | None = None
+    capacity: int = 1
+    appointments: list[OwnerAppointmentItem]
+    open_slots: list[DaySlotItem]
 
 
 class AppointmentCreateRequest(BaseModel):
@@ -153,7 +174,10 @@ async def _assert_no_overlap(
     """
     busy: list[BusyInterval] = []
     for row in await _rows_in_window(db, tenant.id, start, end):
-        if row.id == exclude_id or row.status != AppointmentStatus.CONFIRMED:
+        if row.id == exclude_id or row.status not in (
+            AppointmentStatus.CONFIRMED,
+            AppointmentStatus.PENDING_APPROVAL,
+        ):
             continue
         if row.start_time < end and row.end_time > start:
             if kind == "block":
@@ -348,5 +372,83 @@ async def reschedule_appointment(
     row.end_time = end
     await db.flush()
     await db.commit()
+    leads = await _leads_by_id(db, tenant_id, [row])
+    return _serialize(row, leads.get(row.lead_id) if row.lead_id else None)
+
+
+@router.get("/{tenant_id}/appointments/day", response_model=DayCalendarResponse)
+async def get_day_calendar(
+    tenant_id: uuid.UUID,
+    target_date: date | None = Query(default=None, alias="date"),
+    duration_minutes: int = Query(default=30, ge=5, le=240),
+    db: AsyncSession = Depends(get_db),
+    _auth: AuthClaims | None = Depends(require_tenant_owner),
+) -> DayCalendarResponse:
+    """Return one day's booked/pending/blocked appointments plus open AI-bookable slots."""
+    tenant = await _get_tenant_or_404(db, tenant_id)
+    tz = _tenant_tz(tenant)
+    now_local = datetime.now(tz)
+    day = target_date or now_local.date()
+    day_start = datetime(day.year, day.month, day.day, 0, 0, 0, tzinfo=tz)
+    day_end = day_start + timedelta(days=1)
+
+    hours_map = tenant.working_hours if tenant.working_hours else DEFAULT_WORKING_HOURS
+    weekday_key = WEEKDAY_KEYS[day.weekday()]
+    raw_window = hours_map.get(weekday_key)
+    working_window = (
+        [str(raw_window[0]), str(raw_window[1])]
+        if isinstance(raw_window, list) and len(raw_window) == 2
+        else None
+    )
+
+    rows = await _rows_in_window(db, tenant_id, day_start, day_end)
+    rows = [r for r in rows if r.status != AppointmentStatus.RESCHEDULED]
+    rows.sort(key=lambda r: r.start_time)
+    leads = await _leads_by_id(db, tenant_id, rows)
+
+    slot_start_from = max(day_start, now_local) if day == now_local.date() else day_start
+    slots = await find_local_available_slots(
+        db,
+        tenant,
+        start_from=slot_start_from,
+        days_ahead=1,
+        slot_duration_minutes=duration_minutes,
+        max_slots=48,
+    )
+    day_prefix = day.isoformat()
+    open_slots = [
+        DaySlotItem(start_iso=s.start_iso, end_iso=s.end_iso)
+        for s in slots
+        if s.start_iso.startswith(day_prefix)
+    ]
+
+    return DayCalendarResponse(
+        timezone=str(tz.key),
+        date=day,
+        working_window=working_window,
+        capacity=tenant_capacity(tenant),
+        appointments=[_serialize(r, leads.get(r.lead_id) if r.lead_id else None) for r in rows],
+        open_slots=open_slots,
+    )
+
+
+@router.post("/{tenant_id}/appointments/{appointment_id}/approve", response_model=OwnerAppointmentItem)
+async def approve_appointment(
+    tenant_id: uuid.UUID,
+    appointment_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    _auth: AuthClaims | None = Depends(require_tenant_owner),
+) -> OwnerAppointmentItem:
+    await _get_tenant_or_404(db, tenant_id)
+    row = await _get_appointment_or_404(db, tenant_id, appointment_id)
+    if row.status == AppointmentStatus.PENDING_APPROVAL:
+        row.status = AppointmentStatus.CONFIRMED
+        await db.flush()
+        await db.commit()
+    elif row.status != AppointmentStatus.CONFIRMED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot approve an appointment in status {row.status.value}.",
+        )
     leads = await _leads_by_id(db, tenant_id, [row])
     return _serialize(row, leads.get(row.lead_id) if row.lead_id else None)

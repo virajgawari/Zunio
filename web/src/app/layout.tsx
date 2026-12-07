@@ -32,6 +32,7 @@ export const metadata: Metadata = {
   title: "ZeroLeak — AI Front Desk & Booking",
   description:
     "Instant verified rate-card answers and 24/7 appointment booking for local clinics, salons, spas, and consultants.",
+  manifest: "/manifest.json",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

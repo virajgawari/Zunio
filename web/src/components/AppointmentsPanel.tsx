@@ -1,7 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { api, ApiError, type AppointmentKind, type OwnerAppointmentItem } from "@/lib/api";
+import {
+  api,
+  ApiError,
+  type AppointmentKind,
+  type DayCalendarResponse,
+  type OwnerAppointmentItem,
+} from "@/lib/api";
 import { usePolling } from "@/components/chat/usePolling";
 
 const DURATIONS = [15, 30, 45, 60, 90, 120, 180];
@@ -90,15 +96,24 @@ export function AppointmentsPanel({ tenantId }: { tenantId: string }) {
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
   const [showCancelled, setShowCancelled] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<"day" | "list">("day");
+  const [selectedDate, setSelectedDate] = useState<string>(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [dayCal, setDayCal] = useState<DayCalendarResponse | null>(null);
 
   const load = useCallback(
     async (opts?: { silent?: boolean }) => {
       if (!tenantId) return;
       if (!opts?.silent) setLoading(true);
       try {
-        const res = await api.listAppointments(tenantId, { days: 30 });
+        const [res, dayRes] = await Promise.all([
+          api.listAppointments(tenantId, { days: 30 }),
+          api.getDayCalendar(tenantId, { date: selectedDate, duration_minutes: duration }),
+        ]);
         setItems(res.items);
         setTimeZone(res.timezone);
+        setDayCal(dayRes);
         setError(null);
       } catch (err) {
         if (!opts?.silent) {
@@ -108,7 +123,7 @@ export function AppointmentsPanel({ tenantId }: { tenantId: string }) {
         if (!opts?.silent) setLoading(false);
       }
     },
-    [tenantId]
+    [tenantId, selectedDate, duration]
   );
 
   useEffect(() => {
@@ -157,6 +172,25 @@ export function AppointmentsPanel({ tenantId }: { tenantId: string }) {
     }
   };
 
+  const handleApprove = async (item: OwnerAppointmentItem) => {
+    setBusyId(item.id);
+    setError(null);
+    try {
+      await api.approveAppointment(tenantId, item.id);
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not approve.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const shiftSelectedDate = (deltaDays: number) => {
+    const d = new Date(`${selectedDate}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + deltaDays);
+    setSelectedDate(d.toISOString().slice(0, 10));
+  };
+
   const handleCancel = async (item: OwnerAppointmentItem) => {
     setBusyId(item.id);
     setError(null);
@@ -199,6 +233,7 @@ export function AppointmentsPanel({ tenantId }: { tenantId: string }) {
   const renderItem = (item: OwnerAppointmentItem, showDay: boolean) => {
     const badge = sourceBadge(item);
     const cancelled = item.status === "cancelled";
+    const pending = item.status === "pending_approval";
     return (
       <li
         key={item.id}
@@ -238,6 +273,11 @@ export function AppointmentsPanel({ tenantId }: { tenantId: string }) {
               {cancelled && (
                 <span className="rounded-full bg-[#FDF2EE] px-2 py-0.5 text-[10px] font-semibold text-[#9A3412]">
                   Cancelled
+                </span>
+              )}
+              {pending && (
+                <span className="rounded-full bg-[#FEF6E6] px-2 py-0.5 text-[10px] font-semibold text-[#9A6312]">
+                  Pending Approval
                 </span>
               )}
             </div>
@@ -292,6 +332,16 @@ export function AppointmentsPanel({ tenantId }: { tenantId: string }) {
               </>
             ) : (
               <>
+                {pending && (
+                  <button
+                    type="button"
+                    disabled={busyId === item.id}
+                    onClick={() => void handleApprove(item)}
+                    className="min-h-11 rounded-full bg-[#1B4332] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#143326] disabled:opacity-50 sm:min-h-0"
+                  >
+                    Approve
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -329,6 +379,26 @@ export function AppointmentsPanel({ tenantId }: { tenantId: string }) {
           Times shown in {timeZone}. Walk-ins and blocked time are hidden from the AI&apos;s free slots.
         </p>
         <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-full border border-[#E6DFD5] bg-white p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setViewMode("day")}
+              className={`rounded-full px-3 py-1 font-medium transition ${
+                viewMode === "day" ? "bg-[#1B4332] text-white" : "text-[#6B645C]"
+              }`}
+            >
+              Day Calendar
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("list")}
+              className={`rounded-full px-3 py-1 font-medium transition ${
+                viewMode === "list" ? "bg-[#1B4332] text-white" : "text-[#6B645C]"
+              }`}
+            >
+              Upcoming List
+            </button>
+          </div>
           {cancelledCount > 0 && (
             <button
               type="button"
@@ -458,6 +528,107 @@ export function AppointmentsPanel({ tenantId }: { tenantId: string }) {
 
       {loading && items.length === 0 ? (
         <p className="py-12 text-center text-xs text-[#6B645C]">Loading appointments...</p>
+      ) : viewMode === "day" && dayCal ? (
+        <div className="mt-4 space-y-4">
+          {/* Day Picker Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E6DFD5] bg-white px-4 py-3">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => shiftSelectedDate(-1)}
+                className="rounded-lg border border-[#E6DFD5] px-2.5 py-1 text-xs font-medium text-[#3D3832] hover:bg-[#F5F1EA]"
+              >
+                ← Prev
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedDate(todayKey || new Date().toISOString().slice(0, 10))}
+                className="rounded-lg border border-[#E6DFD5] px-2.5 py-1 text-xs font-medium text-[#3D3832] hover:bg-[#F5F1EA]"
+              >
+                Today
+              </button>
+              <button
+                type="button"
+                onClick={() => shiftSelectedDate(1)}
+                className="rounded-lg border border-[#E6DFD5] px-2.5 py-1 text-xs font-medium text-[#3D3832] hover:bg-[#F5F1EA]"
+              >
+                Next →
+              </button>
+            </div>
+            <div className="flex items-center gap-3">
+              <input
+                type="date"
+                value={selectedDate}
+                onChange={(e) => e.target.value && setSelectedDate(e.target.value)}
+                className="rounded-lg border border-[#E2D9CE] px-2.5 py-1 text-xs text-[#1F1C18]"
+              />
+              <span className="text-xs text-[#6B645C]">
+                {dayCal.working_window
+                  ? `Hours: ${dayCal.working_window[0]}–${dayCal.working_window[1]}`
+                  : "Closed"}
+              </span>
+            </div>
+          </div>
+
+          {/* Day's Booked / Pending / Blocked Appointments */}
+          <div className="card-elevated overflow-hidden rounded-3xl bg-white">
+            <div className="border-b border-[#F3EEE6] px-5 py-3.5">
+              <p className="text-xs font-semibold text-[#6B645C]">
+                Scheduled for {dayCal.date} (
+                {
+                  dayCal.appointments.filter((a) => showCancelled || a.status !== "cancelled")
+                    .length
+                }
+                )
+              </p>
+            </div>
+            {dayCal.appointments.filter((a) => showCancelled || a.status !== "cancelled").length ===
+            0 ? (
+              <p className="px-5 py-6 text-center text-xs text-[#6B645C]">
+                No appointments booked for this day yet.
+              </p>
+            ) : (
+              <ul className="divide-y divide-[#F3EEE6]">
+                {dayCal.appointments
+                  .filter((a) => showCancelled || a.status !== "cancelled")
+                  .map((r) => renderItem(r, false))}
+              </ul>
+            )}
+          </div>
+
+          {/* Open AI-Bookable Slots */}
+          <div className="card-elevated overflow-hidden rounded-3xl bg-white p-5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-semibold text-[#1F1C18]">
+                  Available Time Slots ({dayCal.open_slots.length})
+                </p>
+                <p className="text-[11px] text-[#6B645C]">
+                  Exact open slots the AI assistant offers patients. Click any slot to book a walk-in.
+                </p>
+              </div>
+            </div>
+            {dayCal.open_slots.length === 0 ? (
+              <p className="text-xs text-[#6B645C]">No open slots remaining on {dayCal.date}.</p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {dayCal.open_slots.map((slot) => (
+                  <button
+                    key={slot.start_iso}
+                    type="button"
+                    onClick={() => {
+                      setFormKind("booking");
+                      setStart(toLocalInput(slot.start_iso, timeZone));
+                    }}
+                    className="rounded-xl border border-[#D4E2D9] bg-[#F3F8F5] px-3 py-1.5 text-xs font-medium text-[#1B4332] transition hover:bg-[#E4EFE8]"
+                  >
+                    {formatTime(slot.start_iso, timeZone)}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
       ) : (
         <div className="mt-4 grid gap-4">
           {[

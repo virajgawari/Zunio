@@ -1,0 +1,268 @@
+"use client";
+
+import { useParams } from "next/navigation";
+import { useCallback, useEffect, useState } from "react";
+import { api, ApiError, type PublicQueueResponse } from "@/lib/api";
+import { usePolling } from "@/components/chat/usePolling";
+
+export default function PublicQueueTrackerPage() {
+  const params = useParams<{ slug: string }>();
+  const slug = typeof params?.slug === "string" ? params.slug : "";
+
+  const [sessionKey, setSessionKey] = useState<string>("");
+  const [phone, setPhone] = useState<string>("");
+  const [name, setName] = useState<string>("");
+  const [notes, setNotes] = useState<string>("");
+  const [data, setData] = useState<PublicQueueResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [clinicWaUrl, setClinicWaUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!slug || typeof window === "undefined") return;
+    const saved = window.localStorage.getItem(`zl_queue_phone_${slug}`);
+    if (saved) setPhone(saved);
+  }, [slug]);
+
+  const load = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!slug) return;
+      if (!opts?.silent) setLoading(true);
+      try {
+        const savedPhone =
+          typeof window !== "undefined"
+            ? window.localStorage.getItem(`zl_queue_phone_${slug}`) || undefined
+            : undefined;
+        const res = await api.getPublicQueue(slug, {
+          session_key: sessionKey || undefined,
+          phone: savedPhone,
+        });
+        setData(res);
+        setSessionKey((prev) => prev || res.session_key);
+        setError(null);
+      } catch (err) {
+        if (!opts?.silent) {
+          setError(err instanceof ApiError ? err.message : "Could not load clinic queue.");
+        }
+      } finally {
+        if (!opts?.silent) setLoading(false);
+      }
+    },
+    [slug, sessionKey]
+  );
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  usePolling(() => load({ silent: true }), 8000, !!slug && !submitting);
+
+  const handleRequestToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!slug || submitting || !name.trim() || !phone.trim()) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await api.requestPublicToken(slug, {
+        customer_name: name.trim(),
+        customer_phone: phone.trim(),
+        session_key: sessionKey || data?.session_key,
+        notes: notes.trim() || undefined,
+      });
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem(`zl_queue_phone_${slug}`, phone.trim());
+      }
+      setClinicWaUrl(res.clinic_wa_me_url);
+      await load({ silent: true });
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not request token.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (loading && !data) {
+    return (
+      <div className="mx-auto max-w-md px-4 py-16 text-center text-sm text-[#6B645C]">
+        Loading live queue…
+      </div>
+    );
+  }
+
+  if (error && !data) {
+    return (
+      <div className="mx-auto max-w-md px-4 py-16 text-center text-sm text-[#A33D1E]">
+        {error}
+      </div>
+    );
+  }
+
+  if (!data) return null;
+
+  return (
+    <div className="mx-auto max-w-md px-4 py-8">
+      <div className="mb-4 text-center">
+        <p className="text-[11px] font-semibold uppercase tracking-wider text-[#1B4332]">
+          Live Clinic Queue
+        </p>
+        <h1 className="font-display text-2xl font-semibold text-[#1F1C18]">
+          {data.business_name}
+        </h1>
+        <p className="mt-1 text-xs text-[#6B645C]">
+          {data.session_label} · {data.queue_date}
+        </p>
+      </div>
+
+      {/* Session Picker */}
+      {data.sessions.length > 1 && (
+        <div className="mb-4 flex flex-wrap justify-center gap-1.5">
+          {data.sessions.map((s) => (
+            <button
+              key={s.key}
+              type="button"
+              onClick={() => setSessionKey(s.key)}
+              className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                data.session_key === s.key
+                  ? "bg-[#1B4332] text-white"
+                  : "border border-[#E5DEC9] bg-white text-[#575049]"
+              }`}
+            >
+              {s.label} ({s.start}–{s.end})
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Live Counter Card */}
+      <div className="rounded-3xl border border-[#D4E2D9] bg-[#1B4332] p-6 text-center text-white shadow-sm">
+        <p className="text-xs font-medium uppercase tracking-wider text-[#B7D7C5]">
+          Now Serving Token
+        </p>
+        <div className="mt-2 font-mono text-5xl font-bold">
+          {data.now_serving_number !== null ? `#${data.now_serving_number}` : "—"}
+        </div>
+        <div className="mt-4 grid grid-cols-2 gap-2 rounded-2xl bg-[#143326] p-3 text-xs">
+          <div>
+            <p className="text-[#B7D7C5]">Waiting</p>
+            <p className="mt-0.5 text-base font-semibold">{data.waiting_count}</p>
+          </div>
+          <div>
+            <p className="text-[#B7D7C5]">Est. Wait</p>
+            <p className="mt-0.5 text-base font-semibold">~{data.est_wait_minutes} min</p>
+          </div>
+        </div>
+        {data.queue_paused && (
+          <p className="mt-3 rounded-xl bg-[#C25934] px-3 py-1.5 text-xs font-medium">
+            Queue is temporarily paused by reception
+          </p>
+        )}
+      </div>
+
+      {error && (
+        <div className="mt-4 rounded-xl border border-[#F2C6B8] bg-[#FDF2EE] px-4 py-2.5 text-xs text-[#A33D1E]">
+          {error}
+        </div>
+      )}
+
+      {/* Patient's Own Token Status */}
+      {data.my_token && (
+        <div className="mt-4 rounded-2xl border border-[#D4E2D9] bg-white p-5 shadow-sm">
+          {data.my_token.status === "pending_approval" ? (
+            <div className="text-center">
+              <span className="inline-block rounded-full bg-[#FEF6E6] px-3 py-1 text-xs font-semibold text-[#9A6312]">
+                Pending Reception Approval
+              </span>
+              <p className="mt-2 text-sm text-[#1F1C18]">
+                Your request is with the clinic receptionist. Your token number will appear here
+                automatically once approved.
+              </p>
+              {clinicWaUrl && (
+                <a
+                  href={clinicWaUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-3 inline-block rounded-xl bg-[#25D366] px-4 py-2 text-xs font-semibold text-white"
+                >
+                  Confirm on Clinic WhatsApp ↗
+                </a>
+              )}
+            </div>
+          ) : data.my_token.status === "called" ? (
+            <div className="text-center">
+              <span className="inline-block rounded-full bg-[#E8F3EC] px-3 py-1 text-xs font-semibold text-[#1B4332]">
+                It&apos;s Your Turn!
+              </span>
+              <p className="mt-2 font-mono text-3xl font-bold text-[#1B4332]">
+                Token #{data.my_token.token_number}
+              </p>
+              <p className="mt-1 text-xs text-[#6B645C]">Please proceed to reception now.</p>
+            </div>
+          ) : data.my_token.status === "waiting" ? (
+            <div className="text-center">
+              <p className="text-xs font-medium uppercase tracking-wider text-[#6B645C]">
+                Your Confirmed Token
+              </p>
+              <p className="mt-1 font-mono text-3xl font-bold text-[#1B4332]">
+                #{data.my_token.token_number}
+              </p>
+              <p className="mt-2 text-sm font-medium text-[#1F1C18]">
+                {data.my_token.people_ahead === 0
+                  ? "You are next!"
+                  : `${data.my_token.people_ahead} ${data.my_token.people_ahead === 1 ? "person" : "people"} ahead · ~${data.my_token.est_wait_minutes} min`}
+              </p>
+            </div>
+          ) : (
+            <div className="text-center text-xs text-[#6B645C]">
+              Token #{data.my_token.token_number ?? "—"} status: {data.my_token.status}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Request Token Form */}
+      {(!data.my_token ||
+        ["served", "skipped", "cancelled"].includes(data.my_token.status)) && (
+        <form
+          onSubmit={handleRequestToken}
+          className="mt-4 space-y-3 rounded-2xl border border-[#E5DEC9] bg-white p-5 shadow-sm"
+        >
+          <h2 className="text-sm font-semibold text-[#1F1C18]">Book a Token from Home</h2>
+          <p className="text-xs text-[#6B645C]">
+            Enter your name and mobile number. Reception will approve and send your token number.
+          </p>
+          <input
+            type="text"
+            required
+            placeholder="Your full name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className="w-full rounded-xl border border-[#E5DEC9] px-3 py-2.5 text-sm"
+          />
+          <input
+            type="tel"
+            required
+            placeholder="10-digit WhatsApp / mobile number"
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+            className="w-full rounded-xl border border-[#E5DEC9] px-3 py-2.5 text-sm"
+          />
+          <input
+            type="text"
+            placeholder="Reason / visit note (optional)"
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            className="w-full rounded-xl border border-[#E5DEC9] px-3 py-2.5 text-sm"
+          />
+          <button
+            type="submit"
+            disabled={submitting || data.queue_paused}
+            className="w-full rounded-xl bg-[#1B4332] py-3 text-sm font-semibold text-white transition hover:bg-[#143326] disabled:opacity-50"
+          >
+            {submitting ? "Requesting…" : "Request Token"}
+          </button>
+        </form>
+      )}
+    </div>
+  );
+}

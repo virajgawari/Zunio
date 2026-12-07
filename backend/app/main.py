@@ -24,6 +24,7 @@ from app.api.cron import router as cron_router
 from app.api.dashboard import router as dashboard_router
 from app.api.onboarding import router as onboarding_router
 from app.api.public_chat import router as public_chat_router
+from app.api.queue import desk_router, public_queue_router
 from app.api.webhooks_billing import router as billing_router
 from app.api.webhooks_whatsapp import router as whatsapp_webhook_router
 from app.core.config import Settings, get_settings
@@ -181,6 +182,8 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     app.include_router(catalog_router)
     app.include_router(dashboard_router)
     app.include_router(appointments_router)
+    app.include_router(desk_router)
+    app.include_router(public_queue_router)
     app.include_router(billing_router)
     app.include_router(admin_router)
     app.include_router(admin_console_router)

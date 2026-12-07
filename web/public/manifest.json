@@ -1,0 +1,10 @@
+{
+  "name": "ZeroLeak Receptionist Desk",
+  "short_name": "Token Desk",
+  "description": "Mobile receptionist token queue & appointment desk for local clinics and businesses.",
+  "start_url": "/desk",
+  "display": "standalone",
+  "background_color": "#F6F3EE",
+  "theme_color": "#1B4332",
+  "orientation": "portrait-primary"
+}

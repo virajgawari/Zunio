@@ -58,6 +58,7 @@ from app.services.gcal import (
 from app.services import answer_cache
 from app.services.attachments import build_attachments
 from app.services.business_profile import booking_on, location_point, products_on
+from app.services.queue import request_token, resolve_active_session, summarize_queue_for_ai
 from app.services.llm_client import MultiProviderLLMClient
 from app.services.usage import usage_context
 
@@ -434,11 +435,26 @@ async def _process_inbound_message_impl(
         GroundingChunk(chunk_id=c.chunk_id, content=c.content) for c in retrieved_chunks
     ]
 
-    # 5. Fetch available slots if routed to Agent 3
+    # 5. Fetch available slots (or live queue summary) if routed to Agent 3
     available_slots: list[TimeSlot] = []
     proposed_slots = _parse_proposed_slots(lead.proposed_slots)
     cal_svc = gcal_service or GoogleCalendarService()
+    is_token_queue = getattr(tenant, "booking_mode", "time_slots") == "token_queue"
     if router_out.target_agent == "3_booking" and booking:
+        if is_token_queue:
+            queue_summary = await summarize_queue_for_ai(db, tenant)
+            queue_chunk = RetrievedChunk(
+                chunk_id=uuid.uuid5(tenant.id, "live:queue"),
+                source_label="live:queue",
+                content=queue_summary,
+                similarity=1.0,
+                kind="profile",
+            )
+            retrieved_chunks = [*retrieved_chunks, queue_chunk]
+            grounding_chunks = [
+                *grounding_chunks,
+                GroundingChunk(chunk_id=queue_chunk.chunk_id, content=queue_summary),
+            ]
         duration = resolve_service_duration(
             tenant, router_out.extracted_service or lead.interested_service
         )
@@ -631,26 +647,40 @@ async def _process_inbound_message_impl(
                     booking_notes = (
                         f"Pre-visit intake: {intake_notes_clean}" if intake_notes_clean else None
                     )
-                    try:
-                        appointment = await cal_svc.book_appointment(
+                    if is_token_queue:
+                        active_sess = resolve_active_session(tenant)
+                        contact_phone = effective_contact_phone(lead) or lead.customer_phone
+                        await request_token(
                             db,
-                            tenant=tenant,
-                            lead=lead,
-                            slot=booking_out.selected_slot,
-                            service_name=svc_name,
-                            quoted_price=booking_out.quoted_price,
-                            notes=booking_notes,
+                            tenant,
+                            customer_name=lead.customer_name or "Patient",
+                            customer_phone=contact_phone,
+                            session_key=active_sess["key"],
+                            source="web" if lead.customer_phone.startswith("web_") else "whatsapp",
+                            lead_id=lead.id,
+                            notes=booking_notes or svc_name,
                         )
-                    except CalendarNotConnectedError:
-                        appointment = await book_local_appointment(
-                            db,
-                            tenant=tenant,
-                            lead=lead,
-                            slot=booking_out.selected_slot,
-                            service_name=svc_name,
-                            quoted_price=booking_out.quoted_price,
-                            notes=booking_notes,
-                        )
+                    else:
+                        try:
+                            appointment = await cal_svc.book_appointment(
+                                db,
+                                tenant=tenant,
+                                lead=lead,
+                                slot=booking_out.selected_slot,
+                                service_name=svc_name,
+                                quoted_price=booking_out.quoted_price,
+                                notes=booking_notes,
+                            )
+                        except CalendarNotConnectedError:
+                            appointment = await book_local_appointment(
+                                db,
+                                tenant=tenant,
+                                lead=lead,
+                                slot=booking_out.selected_slot,
+                                service_name=svc_name,
+                                quoted_price=booking_out.quoted_price,
+                                notes=booking_notes,
+                            )
                     lead.proposed_slots = []
                     _apply_safe_transition(lead, "BOOKED")
                 else:

@@ -60,9 +60,19 @@ class MessageDirection(StrEnum):
 
 
 class AppointmentStatus(StrEnum):
+    PENDING_APPROVAL = "pending_approval"
     CONFIRMED = "confirmed"
     CANCELLED = "cancelled"
     RESCHEDULED = "rescheduled"
+
+
+class QueueTokenStatus(StrEnum):
+    PENDING_APPROVAL = "pending_approval"
+    WAITING = "waiting"
+    CALLED = "called"
+    SERVED = "served"
+    SKIPPED = "skipped"
+    CANCELLED = "cancelled"
 
 
 class Tenant(Base):
@@ -150,6 +160,26 @@ class Tenant(Base):
         default=AutomationMode.DRAFT,
     )
 
+    # Unified Clinic Booking: Token Queue & Approval Settings
+    booking_mode: Mapped[str] = mapped_column(
+        Text, nullable=False, default="time_slots", server_default="time_slots"
+    )
+    require_booking_approval: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    queue_sessions: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default="[]"
+    )
+    avg_token_minutes: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=10, server_default="10"
+    )
+    queue_notify_ahead: Mapped[list[int]] = mapped_column(
+        JSONB, nullable=False, default=lambda: [3, 1], server_default="[3, 1]"
+    )
+    queue_paused: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+
     # Billing
     billing_provider: Mapped[str | None] = mapped_column(Text, nullable=True)
     billing_customer_id: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -199,6 +229,9 @@ class Tenant(Base):
             "billing_provider IN ('razorpay', 'dodo')", name="ck_tenants_billing_provider"
         ),
         CheckConstraint("role IN ('vendor', 'admin')", name="ck_tenants_role"),
+        CheckConstraint(
+            "booking_mode IN ('time_slots', 'token_queue')", name="ck_tenants_booking_mode"
+        ),
         CheckConstraint(
             "business_type IN ('services', 'ecommerce', 'restaurant', 'retail', 'other')",
             name="ck_tenants_business_type",
@@ -625,4 +658,60 @@ class CrawlPage(Base):
         ),
         Index("idx_crawl_pages_job_status", "job_id", "status"),
         Index("idx_crawl_pages_tenant", "tenant_id"),
+    )
+
+
+class QueueToken(Base):
+    """One daily OPD / service token in a clinic's live queue."""
+
+    __tablename__ = "queue_tokens"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    lead_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("leads.id", ondelete="SET NULL"), nullable=True
+    )
+    queue_date: Mapped[date] = mapped_column(Date, nullable=False)
+    session_key: Mapped[str] = mapped_column(Text, nullable=False, default="default", server_default="default")
+    token_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, default=QueueTokenStatus.PENDING_APPROVAL.value, server_default="pending_approval"
+    )
+    source: Mapped[str] = mapped_column(Text, nullable=False, default="web", server_default="web")
+    customer_name: Mapped[str] = mapped_column(Text, nullable=False)
+    customer_phone: Mapped[str] = mapped_column(Text, nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    notified_approaching_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    notified_next_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending_approval', 'waiting', 'called', 'served', 'skipped', 'cancelled')",
+            name="ck_queue_tokens_status",
+        ),
+        CheckConstraint(
+            "source IN ('whatsapp', 'web', 'walkin')",
+            name="ck_queue_tokens_source",
+        ),
+        Index(
+            "idx_queue_tokens_tenant_date_session",
+            "tenant_id",
+            "queue_date",
+            "session_key",
+            "status",
+        ),
     )

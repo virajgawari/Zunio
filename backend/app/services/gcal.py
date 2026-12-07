@@ -401,10 +401,12 @@ async def db_busy_intervals(
     window_start: datetime,
     window_end: datetime,
 ) -> list[BusyInterval]:
-    """Busy intervals from confirmed DB rows: AI bookings, walk-ins and blocked time."""
+    """Busy intervals from confirmed & pending-approval DB rows: AI bookings, walk-ins and blocked time."""
     stmt = select(Appointment).where(
         Appointment.tenant_id == tenant.id,
-        Appointment.status == AppointmentStatus.CONFIRMED,
+        Appointment.status.in_(
+            [AppointmentStatus.CONFIRMED, AppointmentStatus.PENDING_APPROVAL]
+        ),
         Appointment.end_time > window_start,
         Appointment.start_time < window_end,
     )
@@ -499,8 +501,14 @@ async def book_local_appointment(
     quoted_price: float | None = None,
     currency: str = "INR",
     notes: str | None = None,
+    status_override: AppointmentStatus | None = None,
 ) -> Appointment:
-    """Persist a confirmed Appointment locally in PostgreSQL when Google Calendar is on hold."""
+    """Persist an Appointment locally in PostgreSQL when Google Calendar is on hold."""
+    target_status = status_override or (
+        AppointmentStatus.PENDING_APPROVAL
+        if getattr(tenant, "require_booking_approval", False)
+        else AppointmentStatus.CONFIRMED
+    )
     appointment = Appointment(
         id=uuid.uuid4(),
         tenant_id=tenant.id,
@@ -511,7 +519,7 @@ async def book_local_appointment(
         currency=currency,
         start_time=_parse_iso(slot.start_iso),
         end_time=_parse_iso(slot.end_iso),
-        status=AppointmentStatus.CONFIRMED,
+        status=target_status,
         notes=notes or "Booked via website chat (Google Calendar on hold)",
     )
     db.add(appointment)
