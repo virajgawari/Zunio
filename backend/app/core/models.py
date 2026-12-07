@@ -549,6 +549,9 @@ class CrawlJob(Base):
     products_planned: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
     )
+    pages_available: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()

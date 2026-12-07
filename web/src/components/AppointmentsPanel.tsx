@@ -2,37 +2,56 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, type AppointmentKind, type OwnerAppointmentItem } from "@/lib/api";
+import { usePolling } from "@/components/chat/usePolling";
 
 const DURATIONS = [15, 30, 45, 60, 90, 120, 180];
 
+function isValidMobile(value: string): boolean {
+  const digits = value.replace(/\D/g, "");
+  return digits.length >= 10 && digits.length <= 15;
+}
+
+function parseSafeDate(iso: string): Date | null {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
 function dayKey(iso: string, timeZone: string): string {
+  const d = parseSafeDate(iso);
+  if (!d) return "";
   return new Intl.DateTimeFormat("en-CA", {
     timeZone,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
-  }).format(new Date(iso));
+  }).format(d);
 }
 
 function formatTime(iso: string, timeZone: string): string {
+  const d = parseSafeDate(iso);
+  if (!d) return "—";
   return new Intl.DateTimeFormat("en-IN", {
     timeZone,
     hour: "numeric",
     minute: "2-digit",
-  }).format(new Date(iso));
+  }).format(d);
 }
 
 function formatDay(iso: string, timeZone: string): string {
+  const d = parseSafeDate(iso);
+  if (!d) return "—";
   return new Intl.DateTimeFormat("en-IN", {
     timeZone,
     weekday: "short",
     day: "numeric",
     month: "short",
-  }).format(new Date(iso));
+  }).format(d);
 }
 
 /** "YYYY-MM-DDTHH:mm" in the tenant's timezone, for a datetime-local input. */
 function toLocalInput(iso: string, timeZone: string): string {
+  const d = parseSafeDate(iso);
+  if (!d) return "";
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone,
     year: "numeric",
@@ -41,7 +60,7 @@ function toLocalInput(iso: string, timeZone: string): string {
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
-  }).formatToParts(new Date(iso));
+  }).formatToParts(d);
   const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "00";
   return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}`;
 }
@@ -68,26 +87,39 @@ export function AppointmentsPanel({ tenantId }: { tenantId: string }) {
 
   const [reschedId, setReschedId] = useState<string | null>(null);
   const [reschedStart, setReschedStart] = useState("");
+  const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+  const [showCancelled, setShowCancelled] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    if (!tenantId) return;
-    setLoading(true);
-    try {
-      const res = await api.listAppointments(tenantId, { days: 30 });
-      setItems(res.items);
-      setTimeZone(res.timezone);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not load appointments.");
-    } finally {
-      setLoading(false);
-    }
-  }, [tenantId]);
+  const load = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!tenantId) return;
+      if (!opts?.silent) setLoading(true);
+      try {
+        const res = await api.listAppointments(tenantId, { days: 30 });
+        setItems(res.items);
+        setTimeZone(res.timezone);
+        setError(null);
+      } catch (err) {
+        if (!opts?.silent) {
+          setError(err instanceof ApiError ? err.message : "Could not load appointments.");
+        }
+      } finally {
+        if (!opts?.silent) setLoading(false);
+      }
+    },
+    [tenantId]
+  );
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  usePolling(
+    () => load({ silent: true }),
+    10000,
+    !!tenantId && !formKind && !reschedId && !busyId
+  );
 
   const resetForm = () => {
     setFormKind(null);
@@ -101,6 +133,10 @@ export function AppointmentsPanel({ tenantId }: { tenantId: string }) {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formKind || !start || saving) return;
+    if (formKind === "booking" && !isValidMobile(phone)) {
+      setError("Enter a valid 10–15 digit mobile number.");
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -122,12 +158,11 @@ export function AppointmentsPanel({ tenantId }: { tenantId: string }) {
   };
 
   const handleCancel = async (item: OwnerAppointmentItem) => {
-    const what = item.kind === "block" ? "remove this blocked time" : "cancel this appointment";
-    if (!window.confirm(`Are you sure you want to ${what}?`)) return;
     setBusyId(item.id);
     setError(null);
     try {
       await api.cancelAppointment(tenantId, item.id);
+      setConfirmCancelId(null);
       await load();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not cancel.");
@@ -151,9 +186,12 @@ export function AppointmentsPanel({ tenantId }: { tenantId: string }) {
     }
   };
 
+  const minDateTime = toLocalInput(new Date().toISOString(), timeZone);
+  const cancelledCount = items.filter((i) => i.status === "cancelled").length;
+  const visibleItems = showCancelled ? items : items.filter((i) => i.status !== "cancelled");
   const todayKey = dayKey(new Date().toISOString(), timeZone);
-  const today = items.filter((i) => dayKey(i.start_time, timeZone) === todayKey);
-  const upcoming = items.filter((i) => dayKey(i.start_time, timeZone) > todayKey);
+  const today = visibleItems.filter((i) => dayKey(i.start_time, timeZone) === todayKey);
+  const upcoming = visibleItems.filter((i) => dayKey(i.start_time, timeZone) > todayKey);
 
   const inputCls =
     "w-full rounded-xl border border-[#E2D9CE] bg-white px-3 py-2 text-sm text-[#1F1C18] focus:border-[#1B4332] focus:outline-none";
@@ -172,14 +210,14 @@ export function AppointmentsPanel({ tenantId }: { tenantId: string }) {
         <div className="flex items-start gap-4">
           <div className="w-24 shrink-0">
             {showDay && (
-              <p className="text-[11px] font-medium text-[#7A7268]">
+              <p className="text-[11px] font-medium text-[#6B645C]">
                 {formatDay(item.start_time, timeZone)}
               </p>
             )}
             <p className="text-sm font-semibold tabular text-[#1F1C18]">
               {formatTime(item.start_time, timeZone)}
             </p>
-            <p className="text-[11px] tabular text-[#7A7268]">
+            <p className="text-[11px] tabular text-[#6B645C]">
               to {formatTime(item.end_time, timeZone)}
             </p>
           </div>
@@ -198,7 +236,7 @@ export function AppointmentsPanel({ tenantId }: { tenantId: string }) {
                 {badge.label}
               </span>
               {cancelled && (
-                <span className="rounded-full bg-[#FBEAEA] px-2 py-0.5 text-[10px] font-semibold text-[#9B2C2C]">
+                <span className="rounded-full bg-[#FDF2EE] px-2 py-0.5 text-[10px] font-semibold text-[#9A3412]">
                   Cancelled
                 </span>
               )}
@@ -213,24 +251,43 @@ export function AppointmentsPanel({ tenantId }: { tenantId: string }) {
                 <input
                   type="datetime-local"
                   aria-label="New start time"
+                  min={minDateTime}
                   value={reschedStart}
                   onChange={(e) => setReschedStart(e.target.value)}
-                  className="rounded-xl border border-[#E2D9CE] px-2 py-1.5 text-xs"
+                  className="min-h-11 rounded-xl border border-[#E2D9CE] px-2.5 py-1.5 text-xs sm:min-h-0"
                 />
                 <button
                   type="button"
                   disabled={busyId === item.id || !reschedStart}
                   onClick={() => void handleReschedule(item)}
-                  className="rounded-full bg-[#1B4332] px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                  className="min-h-11 rounded-full bg-[#1B4332] px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-50 sm:min-h-0"
                 >
                   Save
                 </button>
                 <button
                   type="button"
                   onClick={() => setReschedId(null)}
-                  className="rounded-full px-3 py-1.5 text-xs font-medium text-[#6B645C] hover:text-[#1F1C18]"
+                  className="min-h-11 rounded-full px-3 py-1.5 text-xs font-medium text-[#6B645C] hover:text-[#1F1C18] sm:min-h-0"
                 >
                   Back
+                </button>
+              </>
+            ) : confirmCancelId === item.id ? (
+              <>
+                <button
+                  type="button"
+                  disabled={busyId === item.id}
+                  onClick={() => void handleCancel(item)}
+                  className="min-h-11 rounded-full bg-[#9A3412] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#7C2D12] disabled:opacity-50 sm:min-h-0"
+                >
+                  {busyId === item.id ? "Cancelling..." : "Confirm cancel?"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmCancelId(null)}
+                  className="min-h-11 rounded-full border border-[#E2D9CE] bg-white px-3 py-1.5 text-xs font-medium text-[#3D3832] hover:bg-[#FCFBF9] sm:min-h-0"
+                >
+                  Keep
                 </button>
               </>
             ) : (
@@ -238,18 +295,22 @@ export function AppointmentsPanel({ tenantId }: { tenantId: string }) {
                 <button
                   type="button"
                   onClick={() => {
+                    setConfirmCancelId(null);
                     setReschedId(item.id);
                     setReschedStart(toLocalInput(item.start_time, timeZone));
                   }}
-                  className="rounded-full bg-white px-3.5 py-1.5 text-xs font-medium text-[#3D3832] ring-1 ring-inset ring-[#E6DFD5] hover:bg-[#FCFBF9]"
+                  className="min-h-11 rounded-full bg-white px-3.5 py-1.5 text-xs font-medium text-[#3D3832] ring-1 ring-inset ring-[#E6DFD5] hover:bg-[#FCFBF9] sm:min-h-0"
                 >
                   Move
                 </button>
                 <button
                   type="button"
                   disabled={busyId === item.id}
-                  onClick={() => void handleCancel(item)}
-                  className="rounded-full bg-white px-3.5 py-1.5 text-xs font-medium text-[#9B2C2C] ring-1 ring-inset ring-[#F0D5D5] hover:bg-[#FDF6F6] disabled:opacity-50"
+                  onClick={() => {
+                    setReschedId(null);
+                    setConfirmCancelId(item.id);
+                  }}
+                  className="min-h-11 rounded-full bg-white px-3.5 py-1.5 text-xs font-medium text-[#9A3412] ring-1 ring-inset ring-[#F5C2B4] hover:bg-[#FDF2EE] disabled:opacity-50 sm:min-h-0"
                 >
                   {item.kind === "block" ? "Remove" : "Cancel"}
                 </button>
@@ -267,7 +328,16 @@ export function AppointmentsPanel({ tenantId }: { tenantId: string }) {
         <p className="text-xs text-[#6B645C]">
           Times shown in {timeZone}. Walk-ins and blocked time are hidden from the AI&apos;s free slots.
         </p>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {cancelledCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowCancelled((v) => !v)}
+              className="rounded-full bg-white px-3.5 py-1.5 text-xs font-medium text-[#6B645C] ring-1 ring-inset ring-[#E6DFD5] hover:text-[#1F1C18]"
+            >
+              {showCancelled ? "Hide cancelled" : `Show cancelled (${cancelledCount})`}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setFormKind(formKind === "booking" ? null : "booking")}
@@ -294,10 +364,11 @@ export function AppointmentsPanel({ tenantId }: { tenantId: string }) {
             {formKind === "booking" ? "New walk-in / phone booking" : "Block time (no bookings)"}
           </p>
           <label className="text-xs font-medium text-[#575049]">
-            Start
+            Start ({timeZone})
             <input
               type="datetime-local"
               required
+              min={minDateTime}
               value={start}
               onChange={(e) => setStart(e.target.value)}
               className={`${inputCls} mt-1`}
@@ -370,13 +441,23 @@ export function AppointmentsPanel({ tenantId }: { tenantId: string }) {
       )}
 
       {error && (
-        <p role="alert" className="mt-4 rounded-2xl bg-[#FBEAEA] px-4 py-3 text-xs text-[#9B2C2C]">
-          {error}
-        </p>
+        <div
+          role="alert"
+          className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#F5C2B4] bg-[#FDF2EE] px-4 py-3 text-xs text-[#9A3412]"
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="rounded-full bg-white px-3 py-1 font-semibold text-[#9A3412] ring-1 ring-inset ring-[#F5C2B4] hover:bg-[#FBF9F6]"
+          >
+            Retry
+          </button>
+        </div>
       )}
 
       {loading && items.length === 0 ? (
-        <p className="py-12 text-center text-xs text-[#7A7268]">Loading appointments...</p>
+        <p className="py-12 text-center text-xs text-[#6B645C]">Loading appointments...</p>
       ) : (
         <div className="mt-4 grid gap-4">
           {[
@@ -390,7 +471,7 @@ export function AppointmentsPanel({ tenantId }: { tenantId: string }) {
                 </p>
               </div>
               {group.rows.length === 0 ? (
-                <p className="px-5 py-8 text-center text-xs text-[#7A7268]">Nothing scheduled.</p>
+                <p className="px-5 py-8 text-center text-xs text-[#6B645C]">Nothing scheduled.</p>
               ) : (
                 <ul className="divide-y divide-[#F3EEE6]">
                   {group.rows.map((r) => renderItem(r, group.showDay))}

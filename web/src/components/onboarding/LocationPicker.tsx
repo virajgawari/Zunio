@@ -16,6 +16,7 @@ export function LocationPicker({ latitude, longitude, onPick }: Props) {
   const host = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<import("leaflet").Map | null>(null);
   const markerRef = useRef<import("leaflet").Marker | null>(null);
+  const placeRef = useRef<((lat: number, lon: number) => void) | null>(null);
   const pickRef = useRef(onPick);
   useEffect(() => {
     pickRef.current = onPick;
@@ -53,6 +54,7 @@ export function LocationPicker({ latitude, longitude, onPick }: Props) {
           markerRef.current = m;
         }
       };
+      placeRef.current = place;
       if (has) place(latitude, longitude);
       map.on("click", (e) => {
         place(e.latlng.lat, e.latlng.lng);
@@ -65,6 +67,7 @@ export function LocationPicker({ latitude, longitude, onPick }: Props) {
       mapRef.current?.remove();
       mapRef.current = null;
       markerRef.current = null;
+      placeRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -74,8 +77,8 @@ export function LocationPicker({ latitude, longitude, onPick }: Props) {
     const map = mapRef.current;
     if (!map || latitude == null || longitude == null) return;
     map.setView([latitude, longitude], Math.max(map.getZoom(), 16));
-    markerRef.current?.setLatLng([latitude, longitude]);
+    placeRef.current?.(latitude, longitude);
   }, [latitude, longitude]);
 
-  return <div ref={host} className="h-56 w-full rounded-xl border border-[#E6DFD5]" />;
+  return <div ref={host} className="relative z-0 isolate h-56 w-full rounded-xl border border-[#E6DFD5]" />;
 }

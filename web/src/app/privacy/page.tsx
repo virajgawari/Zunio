@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
 import { DraftNotice, TrustPage, TrustSection } from "@/components/TrustPage";
-import { SITE, SUPPORT_CONTACT_TEXT } from "@/lib/site";
+import { SITE, SITE_IS_DRAFT, SUPPORT_CONTACT_TEXT } from "@/lib/site";
 
 export const metadata: Metadata = { title: `Privacy Policy · ${SITE.productName}` };
 
-const isDraft = SITE.legalName.startsWith("[");
+const isDraft = SITE_IS_DRAFT;
 
 export default function PrivacyPage() {
   return (
@@ -67,18 +67,20 @@ export default function PrivacyPage() {
 
       <TrustSection heading="Service providers we share data with">
         <p>
-          Only as needed to run the service: cloud hosting and database, AI language-model
-          providers that generate replies, Meta (for WhatsApp messages), an email delivery
-          provider (for owner notifications) and payment processors (for subscriptions).{" "}
-          [Owner: list the specific providers and the countries where they process data.]
+          Only as needed to run the service: cloud database hosting (Neon), AI language-model APIs
+          (such as Google Gemini) that generate replies, Meta (for WhatsApp messages when
+          connected), a transactional email delivery provider (for owner notifications), and payment
+          processors (Razorpay or Dodo Payments for subscriptions). Some providers may process data
+          outside India under appropriate contractual and security safeguards.
         </p>
       </TrustSection>
 
       <TrustSection heading="How long we keep it">
         <p>
-          [Owner: state retention periods, e.g. how long chats and appointment records are kept
-          after an account closes.] A business can delete uploaded documents from its dashboard
-          at any time.
+          We keep account, chat, and appointment records while your account is active so your team
+          can view history and manage bookings. A business can delete uploaded documents from its
+          dashboard at any time. When an account is closed or deleted, associated records are
+          deleted or anonymized within 30 days unless longer retention is required by law.
         </p>
       </TrustSection>
 
@@ -93,7 +95,14 @@ export default function PrivacyPage() {
 
       <TrustSection heading="Contact & grievances">
         <p>
-          Email: {SUPPORT_CONTACT_TEXT}
+          Email:{" "}
+          {SITE.supportEmail ? (
+            <a href={`mailto:${SITE.supportEmail}`} className="underline">
+              {SITE.supportEmail}
+            </a>
+          ) : (
+            SUPPORT_CONTACT_TEXT
+          )}
           <br />
           Grievance officer: {SITE.grievanceOfficer}
           <br />

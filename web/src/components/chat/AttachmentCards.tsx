@@ -17,28 +17,32 @@ function ProductCard({ a }: { a: ChatAttachment }) {
   const href = safeUrl(a.url);
   const img = safeUrl(a.image_url);
   return (
-    <div className="flex gap-3 rounded-xl border border-black/10 bg-white p-2 text-slate-900 shadow-sm">
+    <div className="flex gap-3 rounded-xl border border-[#E6DFD5] bg-white p-2 text-[#1F1C18] shadow-2xs">
       {img && (
         // eslint-disable-next-line @next/next/no-img-element
         <img
           src={img}
-          alt=""
+          alt={a.title || "Product"}
           loading="lazy"
           referrerPolicy="no-referrer"
+          onError={(e) => {
+            e.currentTarget.style.display = "none";
+          }}
           className="h-16 w-16 shrink-0 rounded-lg object-cover"
         />
       )}
       <div className="min-w-0 flex-1">
         <p className="truncate text-sm font-semibold">{a.title}</p>
         {typeof a.price === "number" && (
-          <p className="text-sm text-slate-600">{formatPrice(a.price, a.currency)}</p>
+          <p className="text-sm text-[#6B645C]">{formatPrice(a.price, a.currency)}</p>
         )}
         {href && (
           <a
             href={href}
             target="_blank"
             rel="noopener noreferrer nofollow"
-            className="mt-1 inline-block rounded-md bg-slate-900 px-2 py-0.5 text-xs font-medium text-white"
+            aria-label={`View ${a.title || "product"}`}
+            className="mt-1 inline-flex min-h-9 items-center rounded-xl bg-[#1B4332] px-3 py-1 text-xs font-medium text-white transition-colors hover:bg-[#143326]"
           >
             View
           </a>
@@ -62,37 +66,39 @@ function LinkCard({ a }: { a: ChatAttachment }) {
       href={href}
       target="_blank"
       rel="noopener noreferrer nofollow"
-      className="block rounded-xl border border-black/10 bg-white p-2 text-slate-900 shadow-sm"
+      className="block rounded-xl border border-[#E6DFD5] bg-white p-2 text-[#1F1C18] shadow-2xs transition-colors hover:border-[#1B4332]"
     >
       <p className="truncate text-sm font-semibold">{a.title || host}</p>
-      <p className="truncate text-xs text-slate-500">{host}</p>
+      <p className="truncate text-xs text-[#6B645C]">{host}</p>
     </a>
   );
 }
 
 function LocationCard({ a }: { a: ChatAttachment }) {
   if (typeof a.latitude !== "number" || typeof a.longitude !== "number") return null;
+  const label = a.address || a.title || "location";
   return (
-    <div className="overflow-hidden rounded-xl border border-black/10 bg-white text-slate-900 shadow-sm">
+    <div className="overflow-hidden rounded-xl border border-[#E6DFD5] bg-white text-[#1F1C18] shadow-2xs">
       <iframe
-        title="Map"
+        title={`Map of ${label}`}
         src={osmEmbedUrl(a.latitude, a.longitude)}
         loading="lazy"
         referrerPolicy="no-referrer"
-        className="h-36 w-full border-0"
+        className="h-40 w-full border-0"
       />
       <div className="flex items-center justify-between gap-2 p-2">
-        <p className="min-w-0 truncate text-xs text-slate-600">{a.address || a.title}</p>
+        <p className="min-w-0 truncate text-xs text-[#6B645C]">{a.address || a.title}</p>
         <a
           href={directionsLink(a.latitude, a.longitude)}
           target="_blank"
           rel="noopener noreferrer nofollow"
-          className="shrink-0 rounded-md bg-slate-900 px-2 py-0.5 text-xs font-medium text-white"
+          aria-label={`Directions to ${label}`}
+          className="inline-flex min-h-9 shrink-0 items-center rounded-xl bg-[#1B4332] px-3 py-1 text-xs font-medium text-white transition-colors hover:bg-[#143326]"
         >
           Directions
         </a>
       </div>
-      <p className="px-2 pb-1 text-[10px] text-slate-400">© OpenStreetMap contributors</p>
+      <p className="px-2 pb-1 text-[10px] text-[#6B645C]">© OpenStreetMap contributors</p>
     </div>
   );
 }

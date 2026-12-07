@@ -766,3 +766,65 @@ def test_profile_patch_unsafe_website_url_is_400() -> None:
         f"/api/onboarding/tenants/{tid}/profile", json={"website_url": "http://127.0.0.1/x"}
     )
     assert res.status_code == 400
+
+
+def test_profile_patch_with_structured_address_formats_and_geocodes() -> None:
+    client, tid, calls = _profile_client(geo=(12.9716, 77.5946))
+    res = client.patch(
+        f"/api/onboarding/tenants/{tid}/profile",
+        json={
+            "address_parts": {
+                "building_or_unit": "Shop 4",
+                "street": "MG Road",
+                "landmark": "Near Metro",
+                "city": "Bengaluru",
+                "state": "Karnataka",
+                "postal_code": "560001",
+                "country": "India",
+            }
+        },
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["geocode_status"] == "ok"
+    assert body["tenant"]["address"] == (
+        "Shop 4, MG Road, Near Metro, Bengaluru, Karnataka, 560001, India"
+    )
+    assert body["tenant"]["latitude"] == 12.9716
+    assert body["tenant"]["longitude"] == 77.5946
+    assert calls["n"] == 1
+
+
+def test_geocode_preview_endpoint_found_and_not_found() -> None:
+    client, tid, _ = _profile_client(geo=(18.5204, 73.8567))
+    res = client.post(
+        f"/api/onboarding/tenants/{tid}/geocode",
+        json={
+            "address_parts": {
+                "street": "MG Road",
+                "city": "Pune",
+                "postal_code": "411001",
+                "country": "India",
+            }
+        },
+    )
+    assert res.status_code == 200
+    assert res.json() == {
+        "found": True,
+        "latitude": 18.5204,
+        "longitude": 73.8567,
+        "formatted_address": "MG Road, Pune, 411001, India",
+    }
+
+    client_nf, tid_nf, _ = _profile_client(geo=None)
+    res_nf = client_nf.post(
+        f"/api/onboarding/tenants/{tid_nf}/geocode",
+        json={"address": "Nowhere Land"},
+    )
+    assert res_nf.status_code == 200
+    assert res_nf.json() == {
+        "found": False,
+        "latitude": None,
+        "longitude": None,
+        "formatted_address": "Nowhere Land",
+    }

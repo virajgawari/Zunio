@@ -1,14 +1,27 @@
 "use client";
 
 import { motion, useMotionTemplate, useMotionValue, useReducedMotion } from "motion/react";
+import { GCAL_COMING_SOON, WHATSAPP_COMING_SOON } from "@/lib/features";
 
 const FEATURES = [
   { i: "✓", t: "Verified prices only", d: "Quotes are checked against your rate card; discount requests go to you." },
   { i: "अ", t: "Local language fluent", d: "English, Hindi, Marathi and Hinglish, no setup." },
   { i: "◷", t: "After-hours bookings", d: "Late-night enquiries turn into confirmed slots." },
   { i: "↻", t: "Automatic follow-ups", d: "Nudges customers who go quiet, so fewer leads slip away." },
-  { i: "☰", t: "Owner digest", d: "A daily WhatsApp summary and a weekly bookings report (Growth and above)." },
-  { i: "▦", t: "Calendar sync", d: "Google Calendar sync is coming soon." },
+  {
+    i: "☰",
+    t: "Owner digest",
+    d: WHATSAPP_COMING_SOON
+      ? "A daily owner summary and a weekly bookings report (Growth and above)."
+      : "A daily WhatsApp summary and a weekly bookings report (Growth and above).",
+  },
+  {
+    i: "▦",
+    t: "Calendar sync",
+    d: GCAL_COMING_SOON
+      ? "Google Calendar sync is coming soon."
+      : "Two-way Google Calendar sync keeps your availability up to date.",
+  },
 ];
 
 function Card({ f, idx }: { f: (typeof FEATURES)[number]; idx: number }) {
@@ -20,7 +33,7 @@ function Card({ f, idx }: { f: (typeof FEATURES)[number]; idx: number }) {
     <motion.div
       initial={reduce ? false : { opacity: 0, y: 24 }}
       whileInView={{ opacity: 1, y: 0 }}
-      viewport={{ once: true, margin: "-60px" }}
+      viewport={{ once: true, amount: "some" }}
       transition={{ delay: (idx % 3) * 0.08 }}
       whileHover={reduce ? undefined : { y: -4 }}
       onMouseMove={(e) => {
@@ -42,8 +55,11 @@ function Card({ f, idx }: { f: (typeof FEATURES)[number]; idx: number }) {
 
 export default function FeatureGrid() {
   return (
-    <section className="mx-auto max-w-[88rem] px-5 py-10 sm:px-8 sm:py-16">
-      <h2 className="font-display text-3xl font-semibold text-[#1F1C18]">Built for the front desk</h2>
+    <section id="features" className="mx-auto max-w-[88rem] px-5 py-10 sm:px-8 sm:py-16">
+      <div className="flex items-baseline justify-between gap-4">
+        <h2 className="font-display text-3xl font-semibold text-[#1F1C18]">Built for the front desk</h2>
+        <span className="text-xs font-medium text-[#6B645C] sm:hidden">Swipe &rarr;</span>
+      </div>
       <div className="-mx-5 mt-8 flex snap-x snap-mandatory gap-4 overflow-x-auto px-5 pb-4 sm:mx-0 sm:grid sm:grid-cols-2 sm:overflow-visible sm:px-0 lg:grid-cols-3 [&>*]:w-[78%] [&>*]:shrink-0 [&>*]:snap-center sm:[&>*]:w-auto">
         {FEATURES.map((f, i) => (
           <Card key={f.t} f={f} idx={i} />

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { motion, useReducedMotion } from "motion/react";
 
 import { api } from "@/lib/api";
 import { useSession } from "@/lib/useSession";
@@ -21,11 +22,17 @@ function BrandMark() {
   );
 }
 
-const NAV_ITEMS = [
+const AUTH_NAV_ITEMS = [
   { href: "/", label: "Home", mobileLabel: "Home" },
   { href: "/dashboard", label: "Customer Inbox", mobileLabel: "Inbox" },
   { href: "/chat", label: "Test Chat", mobileLabel: "Test Chat" },
-  { href: "/onboarding", label: "Setup & Prices", mobileLabel: "Setup" },
+  { href: "/onboarding", label: "Setup & Knowledge", mobileLabel: "Setup" },
+];
+
+const PUBLIC_NAV_ITEMS = [
+  { href: "/", label: "Home", mobileLabel: "Home" },
+  { href: "/pricing", label: "Pricing", mobileLabel: "Pricing" },
+  { href: "/#how-it-works", label: "How it works", mobileLabel: "How it works" },
 ];
 
 export function TopNav() {
@@ -37,7 +44,9 @@ export function TopNav() {
     pathname === "/admin" ||
     pathname.startsWith("/admin/") ||
     pathname === "/login" ||
-    pathname.startsWith("/login/")
+    pathname.startsWith("/login/") ||
+    pathname === "/forgot-password" ||
+    pathname === "/reset-password"
   ) {
     return null;
   }
@@ -48,9 +57,15 @@ export function TopNav() {
 function TopNavBar({ pathname }: { pathname: string }) {
   // Pages that need a session redirect on their own; the nav only reflects it.
   const { tenant, loading, logout } = useSession({ required: false });
+  const reduce = useReducedMotion();
+  const navItems = tenant ? AUTH_NAV_ITEMS : PUBLIC_NAV_ITEMS;
 
   const isActive = (href: string) =>
-    href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
+    href === "/"
+      ? pathname === "/"
+      : href.startsWith("/#")
+        ? false
+        : pathname === href || pathname.startsWith(`${href}/`);
 
   async function stopImpersonating() {
     try {
@@ -72,7 +87,7 @@ function TopNavBar({ pathname }: { pathname: string }) {
       ) : null}
       <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-5 sm:px-8">
         {/* Left: Brand */}
-        <Link href="/" className="flex shrink-0 items-center gap-2.5">
+        <Link href="/" className="inline-flex min-h-11 shrink-0 items-center gap-2.5">
           <BrandMark />
           <div className="leading-tight">
             <span className="font-display block text-[17px] font-semibold tracking-tight text-[#1F1C18]">
@@ -86,19 +101,27 @@ function TopNavBar({ pathname }: { pathname: string }) {
           aria-label="Primary"
           className="hidden items-center gap-1 rounded-full border border-[#E6DFD5] bg-[#ECE6DC] p-1 md:flex"
         >
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const active = isActive(item.href);
             return (
               <Link
                 key={item.href}
                 href={item.href}
-                className={`rounded-full px-4 py-1.5 text-[13px] transition-all ${
+                aria-current={active ? "page" : undefined}
+                className={`relative inline-flex min-h-10 items-center rounded-full px-4 py-1.5 text-[13px] transition-colors ${
                   active
-                    ? "bg-white font-semibold text-[#1B4332] shadow-[0_1px_2px_rgba(31,28,24,0.06)]"
+                    ? "font-semibold text-[#1B4332]"
                     : "font-medium text-[#5C554D] hover:text-[#1F1C18]"
                 }`}
               >
-                {item.label}
+                {active && (
+                  <motion.span
+                    layoutId={reduce ? undefined : "nav-active-pill"}
+                    transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                    className="absolute inset-0 rounded-full bg-white shadow-[0_1px_2px_rgba(31,28,24,0.06)]"
+                  />
+                )}
+                <span className="relative z-10">{item.label}</span>
               </Link>
             );
           })}
@@ -118,7 +141,7 @@ function TopNavBar({ pathname }: { pathname: string }) {
               <button
                 type="button"
                 onClick={() => void logout()}
-                className="rounded-full border border-[#E2D9CE] bg-white px-4 py-1.5 text-xs font-semibold text-[#1F1C18] transition-colors hover:border-[#CFC4B5]"
+                className="inline-flex min-h-10 items-center rounded-full border border-[#E2D9CE] bg-white px-4 py-1.5 text-xs font-semibold text-[#1F1C18] transition-colors hover:border-[#CFC4B5]"
               >
                 Log out
               </button>
@@ -127,13 +150,13 @@ function TopNavBar({ pathname }: { pathname: string }) {
             <>
               <Link
                 href="/login"
-                className="rounded-full border border-[#E2D9CE] bg-white px-4 py-1.5 text-xs font-semibold text-[#1F1C18] transition-colors hover:border-[#CFC4B5]"
+                className="inline-flex min-h-10 items-center rounded-full border border-[#E2D9CE] bg-white px-4 py-1.5 text-xs font-semibold text-[#1F1C18] transition-colors hover:border-[#CFC4B5]"
               >
                 Log in
               </Link>
               <Link
                 href="/onboarding"
-                className="rounded-full bg-[#1B4332] px-4 py-1.5 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-[#143326]"
+                className="inline-flex min-h-10 items-center rounded-full bg-[#1B4332] px-4 py-1.5 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-[#143326]"
               >
                 + Add Business
               </Link>
@@ -142,18 +165,28 @@ function TopNavBar({ pathname }: { pathname: string }) {
         </div>
       </div>
 
+      {tenant && (
+        <div className="flex items-center justify-center border-t border-[#EAE3D9] bg-[#FBF9F6] px-4 py-1 sm:hidden">
+          <span className="inline-flex max-w-full items-center gap-1.5 truncate text-[11px] font-semibold text-[#1B4332]">
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#2D6A4F]" />
+            <span className="truncate">{tenant.business_name}</span>
+          </span>
+        </div>
+      )}
+
       {/* Mobile Pill Bar */}
       <nav
         aria-label="Mobile Primary"
-        className="flex items-center justify-between gap-1 border-t border-[#EAE3D9] px-3 py-2 md:hidden"
+        className="flex items-center justify-between gap-1 border-t border-[#EAE3D9] px-3 py-1.5 md:hidden"
       >
-        {NAV_ITEMS.map((item) => {
+        {navItems.map((item) => {
           const active = isActive(item.href);
           return (
             <Link
               key={item.href}
               href={item.href}
-              className={`flex-1 rounded-full py-1.5 text-center text-xs font-medium transition-colors ${
+              aria-current={active ? "page" : undefined}
+              className={`inline-flex min-h-10 flex-1 items-center justify-center rounded-full px-2 py-1.5 text-center text-xs font-medium transition-colors ${
                 active ? "bg-[#1B4332] text-white" : "text-[#5C554D] hover:bg-white/70"
               }`}
             >

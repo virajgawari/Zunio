@@ -5,10 +5,12 @@ import { AttachmentCards } from "@/components/chat/AttachmentCards";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { loginHref } from "@/lib/useSession";
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { UpgradeBanner } from "@/components/UpgradeBanner";
 import { QrReceptionKit } from "@/components/QrReceptionKit";
 import { AppointmentsPanel } from "@/components/AppointmentsPanel";
+import { PageFadeIn, SpringCard } from "@/components/ui/MotionPrimitives";
 import {
   api,
   ApiError,
@@ -39,10 +41,22 @@ function stateBadgeStyle(state: LeadState): string {
     case "SLOT_PROPOSED":
       return "bg-[#EEF3FB] text-[#28559A]";
     case "COLD":
-      return "bg-[#F1ECE4] text-[#7A7268]";
+      return "bg-[#F1ECE4] text-[#6B645C]";
     default:
       return "bg-[#F5F1EA] text-[#575049]";
   }
+}
+
+function formatEscalationReason(reason: string): string {
+  const lower = reason.trim().toLowerCase();
+  if (lower.startsWith("off_topic:")) return "Not a lead: chatting";
+  if (lower === "price_ungrounded" || lower === "unverified_price") return "Unlisted price requested";
+  if (lower === "discount_request" || lower === "discount") return "Discount requested";
+  if (lower === "angry" || lower === "frustrated" || lower === "complaint") {
+    return "Customer needs owner help";
+  }
+  const normalized = reason.trim().replace(/_/g, " ");
+  return normalized ? normalized[0].toUpperCase() + normalized.slice(1) : "Needs owner review";
 }
 
 function formatStateLabel(state: LeadState | "ALL"): string {
@@ -102,6 +116,7 @@ function customerInitials(name: string | null | undefined, phone: string): strin
 }
 
 function DashboardContent() {
+  const reduce = useReducedMotion();
   const searchParams = useSearchParams();
   const router = useRouter();
   const initialTenantId = searchParams.get("tenant");
@@ -113,7 +128,10 @@ function DashboardContent() {
   const [stateFilter, setStateFilter] = useState<LeadState | "ALL">("ALL");
   const [selectedLead, setSelectedLead] = useState<LeadLogItem | null>(null);
   const [messages, setMessages] = useState<LeadMessageItem[]>([]);
+  const [messagesLoading, setMessagesLoading] = useState(false);
+  const [messagesError, setMessagesError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [filterLoading, setFilterLoading] = useState(false);
   const [toggling, setToggling] = useState(false);
   const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
   const [editingDraftText, setEditingDraftText] = useState<string>("");
@@ -123,10 +141,13 @@ function DashboardContent() {
   const [openCitationMsgId, setOpenCitationMsgId] = useState<string | null>(null);
   const [showQrKit, setShowQrKit] = useState(false);
   const [activeTab, setActiveTab] = useState<"inbox" | "appointments">("inbox");
+  const [mobileShowThread, setMobileShowThread] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const messagesListRef = useRef<HTMLUListElement | null>(null);
 
-  useEffect(() => {
+  const loadTenants = useCallback(() => {
     setLoading(true);
+    setError(null);
     api
       .listTenants()
       .then((list) => {
@@ -155,56 +176,96 @@ function DashboardContent() {
       });
   }, [initialTenantId, router]);
 
-  const loadTenantData = useCallback(async (tenantId: string, filter: LeadState | "ALL") => {
-    if (!tenantId) return;
-    setLoading(true);
-    setError(null);
+  useEffect(() => {
+    loadTenants();
+  }, [loadTenants]);
+
+  const loadTenantData = useCallback(
+    async (tenantId: string, filter: LeadState | "ALL", showFullLoader = true) => {
+      if (!tenantId) return;
+      if (showFullLoader) setLoading(true);
+      else setFilterLoading(true);
+      setError(null);
+      try {
+        const [ov, leadList] = await Promise.all([
+          api.getDashboardOverview(tenantId),
+          api.listLeads(tenantId, filter),
+        ]);
+        setOverview(ov);
+        setLeads(leadList);
+        setSelectedLead((prev) =>
+          prev && leadList.some((l) => l.id === prev.id)
+            ? (leadList.find((l) => l.id === prev.id) ?? prev)
+            : (leadList[0] ?? null)
+        );
+      } catch (err) {
+        setError(err instanceof ApiError ? err.message : "Failed to load vendor dashboard.");
+      } finally {
+        setLoading(false);
+        setFilterLoading(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (selectedTenantId) {
+      setMobileShowThread(false);
+      void loadTenantData(selectedTenantId, stateFilter, leads.length === 0);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedTenantId, stateFilter, loadTenantData]);
+
+  useEffect(() => {
+    if (messagesListRef.current) {
+      messagesListRef.current.scrollTop = messagesListRef.current.scrollHeight;
+    }
+  }, [messages, selectedLead?.id]);
+
+  const loadLeadMessages = useCallback(async (tenantId: string, leadId: string) => {
+    setMessages([]);
+    setMessagesLoading(true);
+    setMessagesError(null);
     try {
-      const [ov, leadList] = await Promise.all([
-        api.getDashboardOverview(tenantId),
-        api.listLeads(tenantId, filter),
-      ]);
-      setOverview(ov);
-      setLeads(leadList);
-      setSelectedLead((prev) =>
-        prev && leadList.some((l) => l.id === prev.id) ? prev : (leadList[0] ?? null)
-      );
+      const msgs = await api.listLeadMessages(tenantId, leadId);
+      setMessages(msgs);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to load vendor dashboard.");
+      setMessagesError(err instanceof ApiError ? err.message : "Could not load messages.");
     } finally {
-      setLoading(false);
+      setMessagesLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    if (selectedTenantId) {
-      void loadTenantData(selectedTenantId, stateFilter);
-    }
-  }, [selectedTenantId, stateFilter, loadTenantData]);
-
-  useEffect(() => {
-    if (!selectedTenantId || !selectedLead) {
+    if (!selectedTenantId || !selectedLead?.id) {
       setMessages([]);
+      setMessagesError(null);
+      setMessagesLoading(false);
       return;
     }
-    api
-      .listLeadMessages(selectedTenantId, selectedLead.id)
-      .then(setMessages)
-      .catch(() => setMessages([]));
-  }, [selectedTenantId, selectedLead]);
+    void loadLeadMessages(selectedTenantId, selectedLead.id);
+  }, [selectedTenantId, selectedLead?.id, loadLeadMessages]);
 
-  // Live inbox: refresh the lead list and open thread every 4s (paused when tab hidden).
+  // Live inbox: refresh overview, lead list, and open thread every 4s (paused when tab hidden).
   usePolling(
     async () => {
       if (!selectedTenantId || sendingReply || editingDraftId || approvingId) return;
       try {
-        const leadList = await api.listLeads(selectedTenantId, stateFilter);
+        const [ov, leadList] = await Promise.all([
+          api.getDashboardOverview(selectedTenantId),
+          api.listLeads(selectedTenantId, stateFilter),
+        ]);
+        setOverview(ov);
         setLeads(leadList);
+        setSelectedLead((prev) =>
+          prev ? (leadList.find((l) => l.id === prev.id) ?? prev) : null
+        );
         if (selectedLead) {
           const msgs = await api.listLeadMessages(selectedTenantId, selectedLead.id);
           setMessages((prev) =>
             prev.some((m) => m.id.startsWith("temp-")) ? prev : msgs
           );
+          setMessagesError(null);
         }
       } catch {
         // transient; next tick retries
@@ -312,12 +373,15 @@ function DashboardContent() {
 
   return (
     <main className="mx-auto max-w-6xl px-6 py-8 sm:px-8">
+      <PageFadeIn>
       {/* Warm Header Strip */}
       <div className="flex flex-wrap items-end justify-between gap-4 pb-6">
         <div>
           <div className="flex flex-wrap items-center gap-3">
             <h1 className="font-display text-2xl font-semibold tracking-tight text-[#1F1C18]">
-              {overview?.tenant.business_name ?? "Customer Inbox"}
+              {tenants.length > 1
+                ? "Customer Inbox"
+                : (overview?.tenant.business_name ?? "Customer Inbox")}
             </h1>
             {tenants.length > 1 && (
               <select
@@ -347,6 +411,7 @@ function DashboardContent() {
               <button
                 type="button"
                 disabled={toggling}
+                aria-pressed={overview.tenant.automation_mode === "draft"}
                 onClick={() => handleToggleMode("draft")}
                 className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-all ${
                   overview.tenant.automation_mode === "draft"
@@ -359,6 +424,7 @@ function DashboardContent() {
               <button
                 type="button"
                 disabled={toggling}
+                aria-pressed={overview.tenant.automation_mode === "autopilot"}
                 onClick={() => handleToggleMode("autopilot")}
                 className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-all ${
                   overview.tenant.automation_mode === "autopilot"
@@ -387,6 +453,7 @@ function DashboardContent() {
                 <Link
                   href={`/b/${overview.tenant.public_slug}`}
                   target="_blank"
+                  rel="noopener noreferrer"
                   className="rounded-full border border-[#E2D9CE] bg-white px-3.5 py-1.5 text-xs font-medium text-[#3D3832] transition-colors hover:bg-[#FCFBF9]"
                 >
                   Booking Page ↗
@@ -406,9 +473,19 @@ function DashboardContent() {
       {error && (
         <div
           role="alert"
-          className="mb-5 rounded-2xl border border-[#F5C2B4] bg-[#FDF2EE] px-4 py-3 text-sm text-[#9A3412]"
+          className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#F5C2B4] bg-[#FDF2EE] px-4 py-3 text-sm text-[#9A3412]"
         >
-          {error}
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => {
+              if (tenants.length === 0) loadTenants();
+              else void loadTenantData(selectedTenantId, stateFilter);
+            }}
+            className="rounded-full bg-white px-3.5 py-1 text-xs font-semibold text-[#9A3412] ring-1 ring-inset ring-[#F5C2B4] hover:bg-[#FBF9F6]"
+          >
+            Retry
+          </button>
         </div>
       )}
 
@@ -435,7 +512,7 @@ function DashboardContent() {
           <section className="card-elevated overflow-hidden rounded-3xl">
             <dl className="grid grid-cols-2 divide-y divide-[#EFEAE2] sm:grid-cols-4 sm:divide-x sm:divide-y-0">
               <div className="px-5 py-4">
-                <dt className="text-[11px] font-medium text-[#7A7268]">Confirmed Bookings</dt>
+                <dt className="text-[11px] font-medium text-[#6B645C]">Confirmed Bookings</dt>
                 <dd className="font-display mt-1 text-2xl font-semibold tabular text-[#1B4332]">
                   {overview.stats.booked_leads}
                 </dd>
@@ -445,19 +522,19 @@ function DashboardContent() {
                   overview.stats.escalated_leads > 0 ? "bg-[#FDF6F2]" : ""
                 }`}
               >
-                <dt className="text-[11px] font-medium text-[#7A7268]">Needs Attention</dt>
+                <dt className="text-[11px] font-medium text-[#6B645C]">Needs Attention</dt>
                 <dd className="font-display mt-1 text-2xl font-semibold tabular text-[#C25934]">
                   {overview.stats.escalated_leads}
                 </dd>
               </div>
               <div className="px-5 py-4">
-                <dt className="text-[11px] font-medium text-[#7A7268]">Total Customers</dt>
+                <dt className="text-[11px] font-medium text-[#6B645C]">Total Customers</dt>
                 <dd className="font-display mt-1 text-2xl font-semibold tabular text-[#1F1C18]">
                   {overview.stats.total_leads}
                 </dd>
               </div>
               <div className="px-5 py-4">
-                <dt className="text-[11px] font-medium text-[#7A7268]">Saved Price Items</dt>
+                <dt className="text-[11px] font-medium text-[#6B645C]">Saved Price Items</dt>
                 <dd className="font-display mt-1 text-2xl font-semibold tabular text-[#1F1C18]">
                   {overview.stats.knowledge_chunks_count}
                 </dd>
@@ -469,6 +546,8 @@ function DashboardContent() {
               limit={overview.stats.reply_limit}
               addonReplies={overview.stats.addon_pack_replies || undefined}
               tenantId={selectedTenantId}
+              currency={overview.tenant.billing_provider === "dodo" ? "USD" : "INR"}
+              timezone={overview.tenant.timezone}
             />
 
             {/* Plain-count ROI strip */}
@@ -476,10 +555,11 @@ function DashboardContent() {
               data-testid="roi-strip"
               className="grid grid-cols-1 divide-y divide-[#EFEAE2] border-t border-[#EFEAE2] bg-[#FCFBF9] lg:grid-cols-4 lg:divide-x lg:divide-y-0"
             >
-              <div className="flex items-center justify-between gap-3 px-5 py-3.5">
+              <SpringCard delay={0} className="flex items-center justify-between gap-3 px-5 py-3.5 transition-colors hover:bg-white">
                 <div>
-                  <dt className="text-[11px] font-semibold text-[#1B4332]">
-                    Bookings While You Were Closed
+                  <dt className="flex items-center gap-1.5 text-[11px] font-semibold text-[#1B4332]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#2D6A4F]" />
+                    <span>Bookings While You Were Closed</span>
                   </dt>
                   <p className="mt-0.5 text-[11px] text-[#6B645C]">
                     {overview.stats.confirmed_appointments ?? 0} confirmed bookings in total
@@ -487,50 +567,53 @@ function DashboardContent() {
                 </div>
                 <dd
                   data-testid="roi-after-hours-count"
-                  className="font-display text-xl font-semibold tabular text-[#1B4332]"
+                  className="font-mono text-xl font-semibold tabular text-[#1B4332]"
                 >
                   {overview.stats.after_hours_bookings_count ?? 0}
                 </dd>
-              </div>
+              </SpringCard>
 
-              <div className="flex items-center justify-between gap-3 px-5 py-3.5">
+              <SpringCard delay={0.05} className="flex items-center justify-between gap-3 px-5 py-3.5 transition-colors hover:bg-white">
                 <div>
-                  <dt className="text-[11px] font-semibold text-[#C25934]">
-                    Price Checks Blocked
+                  <dt className="flex items-center gap-1.5 text-[11px] font-semibold text-[#C25934]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#C25934]" />
+                    <span>Price Checks Blocked</span>
                   </dt>
                   <p className="mt-0.5 text-[11px] text-[#6B645C]">
-                    Replies held back because the price didn&apos;t match your rate card
+                    Replies held back because the price didn&apos;t match your saved info
                   </p>
                 </div>
                 <dd
                   data-testid="roi-guardrails-count"
-                  className="font-display text-xl font-semibold tabular text-[#C25934]"
+                  className="font-mono text-xl font-semibold tabular text-[#C25934]"
                 >
                   {overview.stats.price_guardrails_triggered ?? 0}
                 </dd>
-              </div>
+              </SpringCard>
 
-              <div className="flex items-center justify-between gap-3 px-5 py-3.5">
+              <SpringCard delay={0.1} className="flex items-center justify-between gap-3 px-5 py-3.5 transition-colors hover:bg-white">
                 <div>
-                  <dt className="text-[11px] font-semibold text-[#3D3832]">
-                    Verified Price Replies
+                  <dt className="flex items-center gap-1.5 text-[11px] font-semibold text-[#3D3832]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#1B4332]" />
+                    <span>Verified Price Replies</span>
                   </dt>
                   <p className="mt-0.5 text-[11px] text-[#6B645C]">
-                    Checked against your saved rate card
+                    Checked against your saved knowledge
                   </p>
                 </div>
                 <dd
                   data-testid="roi-verified-replies"
-                  className="font-display text-xl font-semibold tabular text-[#1F1C18]"
+                  className="font-mono text-xl font-semibold tabular text-[#1F1C18]"
                 >
                   {overview.stats.verified_replies_count ?? 0}
                 </dd>
-              </div>
+              </SpringCard>
 
-              <div className="flex items-center justify-between gap-3 px-5 py-3.5">
+              <SpringCard delay={0.15} className="flex items-center justify-between gap-3 px-5 py-3.5 transition-colors hover:bg-white">
                 <div>
-                  <dt className="text-[11px] font-semibold text-[#3D3832]">
-                    Appointment Reminders Sent
+                  <dt className="flex items-center gap-1.5 text-[11px] font-semibold text-[#3D3832]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#28559A]" />
+                    <span>Appointment Reminders Sent</span>
                   </dt>
                   <p className="mt-0.5 text-[11px] text-[#6B645C]">
                     Day before and 2 hours before
@@ -538,11 +621,11 @@ function DashboardContent() {
                 </div>
                 <dd
                   data-testid="roi-reminders-sent"
-                  className="font-display text-xl font-semibold tabular text-[#1F1C18]"
+                  className="font-mono text-xl font-semibold tabular text-[#1F1C18]"
                 >
                   {overview.stats.reminders_sent ?? 0}
                 </dd>
-              </div>
+              </SpringCard>
             </dl>
           </section>
 
@@ -561,10 +644,18 @@ function DashboardContent() {
             {(["inbox", "appointments"] as const).map((tab) => (
               <button
                 key={tab}
+                id={`tab-${tab}`}
                 type="button"
                 role="tab"
                 aria-selected={activeTab === tab}
+                aria-controls={`panel-${tab}`}
                 onClick={() => setActiveTab(tab)}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+                    e.preventDefault();
+                    setActiveTab(tab === "inbox" ? "appointments" : "inbox");
+                  }
+                }}
                 className={`rounded-full px-4 py-1.5 text-xs font-semibold transition-all ${
                   activeTab === tab
                     ? "bg-white text-[#1F1C18] shadow-2xs"
@@ -576,6 +667,7 @@ function DashboardContent() {
             ))}
           </div>
 
+          <div id={`panel-${activeTab}`} role="tabpanel" aria-labelledby={`tab-${activeTab}`}>
           {activeTab === "appointments" ? (
             <AppointmentsPanel tenantId={selectedTenantId} />
           ) : (
@@ -583,45 +675,63 @@ function DashboardContent() {
           {/* Filter Pills */}
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-1.5">
-              {STATE_FILTERS.map((st) => (
-                <button
-                  key={st}
-                  type="button"
-                  onClick={() => setStateFilter(st)}
-                  className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-all ${
-                    stateFilter === st
-                      ? "bg-[#1B4332] text-white shadow-2xs"
-                      : "bg-white text-[#575049] ring-1 ring-inset ring-[#E6DFD5] hover:bg-[#FCFBF9] hover:text-[#1F1C18]"
-                  }`}
-                >
-                  {formatStateLabel(st)}
-                </button>
-              ))}
+              {STATE_FILTERS.map((st) => {
+                const isSelected = stateFilter === st;
+                return (
+                  <button
+                    key={st}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => setStateFilter(st)}
+                    className={`relative rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                      isSelected
+                        ? "text-white"
+                        : "bg-white text-[#575049] ring-1 ring-inset ring-[#E6DFD5] hover:bg-[#FCFBF9] hover:text-[#1F1C18]"
+                    }`}
+                  >
+                    {isSelected && (
+                      <motion.span
+                        layoutId={reduce ? undefined : "dashboard-filter-pill"}
+                        transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                        className="absolute inset-0 rounded-full bg-[#1B4332] shadow-2xs"
+                      />
+                    )}
+                    <span className="relative z-10">{formatStateLabel(st)}</span>
+                  </button>
+                );
+              })}
             </div>
             <Link
-              href="/onboarding"
+              href={`/onboarding?tenant=${overview.tenant.id}`}
               className="text-xs font-semibold text-[#1B4332] hover:underline"
             >
-              + Edit Prices &amp; Hours
+              + Edit Knowledge &amp; Hours
             </Link>
           </div>
 
           {/* Warm Minimal 2-Column Inbox Workspace */}
           <div className="card-elevated mt-4 grid overflow-hidden rounded-3xl lg:grid-cols-12">
             {/* Left Conversation List */}
-            <div className="border-b border-[#EFEAE2] bg-white lg:col-span-4 lg:border-b-0 lg:border-r">
-              <div className="border-b border-[#F3EEE6] px-5 py-3.5">
+            <div
+              className={`border-b border-[#EFEAE2] bg-white lg:col-span-4 lg:border-b-0 lg:border-r ${
+                mobileShowThread && selectedLead ? "hidden lg:block" : "block"
+              }`}
+            >
+              <div className="flex items-center justify-between border-b border-[#F3EEE6] px-5 py-3.5">
                 <p className="text-xs font-semibold text-[#6B645C]">
                   Conversations ({leads.length})
                 </p>
+                {filterLoading && (
+                  <span className="text-[11px] text-[#6B645C]">Updating...</span>
+                )}
               </div>
 
               {loading ? (
-                <p className="px-5 py-12 text-center text-xs text-[#7A7268]">
+                <p className="px-5 py-12 text-center text-xs text-[#6B645C]">
                   Loading conversations...
                 </p>
               ) : leads.length === 0 ? (
-                <p className="px-5 py-14 text-center text-sm text-[#7A7268]">
+                <p className="px-5 py-14 text-center text-sm text-[#6B645C]">
                   No customer chats in this view yet.
                 </p>
               ) : (
@@ -629,13 +739,18 @@ function DashboardContent() {
                   {leads.map((lead) => {
                     const active = selectedLead?.id === lead.id;
                     return (
-                      <li
-                        key={lead.id}
-                        onClick={() => setSelectedLead(lead)}
-                        className={`cursor-pointer px-5 py-4 transition-colors ${
-                          active ? "bg-[#F6F3EE]" : "hover:bg-[#FCFBF9]"
-                        }`}
-                      >
+                      <li key={lead.id}>
+                        <button
+                          type="button"
+                          aria-current={active ? "true" : undefined}
+                          onClick={() => {
+                            setSelectedLead(lead);
+                            setMobileShowThread(true);
+                          }}
+                          className={`w-full cursor-pointer px-5 py-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#1B4332]/40 ${
+                            active ? "bg-[#F6F3EE]" : "hover:bg-[#FCFBF9]"
+                          }`}
+                        >
                         <div className="flex items-start gap-3">
                           <div
                             className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
@@ -652,38 +767,47 @@ function DashboardContent() {
                                 {formatCustomerLabel(lead.customer_name, lead.customer_phone)}
                               </p>
                               <span
-                                className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${stateBadgeStyle(lead.state)}`}
+                                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${stateBadgeStyle(lead.state)}`}
                               >
+                                {lead.state === "ESCALATED" && (
+                                  <span
+                                    aria-hidden="true"
+                                    className={`h-1.5 w-1.5 rounded-full bg-[#C25934] ${
+                                      reduce ? "" : "animate-pulse"
+                                    }`}
+                                  />
+                                )}
                                 {formatStateLabel(lead.state)}
                               </span>
                             </div>
-                            <p className="mt-0.5 text-xs text-[#7A7268]">
+                            <p className="mt-0.5 text-xs text-[#6B645C]">
                               {formatPhoneSublabel(lead.customer_phone)} ·{" "}
                               {formatLanguageLabel(lead.preferred_language)}
                             </p>
                             <div className="mt-2 flex items-center justify-between text-xs text-[#6B645C]">
                               <span className="truncate">
                                 {lead.escalation_reason ? (
-                                  lead.escalation_reason.startsWith("off_topic:") ? (
-                                    <span className="font-medium text-[#7A7268]">
-                                      Not a lead: chatting
-                                    </span>
-                                  ) : (
-                                    <span className="font-medium text-[#C25934]">
-                                      {lead.escalation_reason}
-                                    </span>
-                                  )
+                                  <span
+                                    className={`font-medium ${
+                                      lead.escalation_reason.startsWith("off_topic:")
+                                        ? "text-[#6B645C]"
+                                        : "text-[#C25934]"
+                                    }`}
+                                  >
+                                    {formatEscalationReason(lead.escalation_reason)}
+                                  </span>
                                 ) : (
                                   lead.interested_service || "General inquiry"
                                 )}
                               </span>
-                              <span className="shrink-0 tabular text-[11px] text-[#847B70]">
+                              <span className="shrink-0 tabular text-[11px] text-[#6B645C]">
                                 {lead.message_count}{" "}
                                 {lead.message_count === 1 ? "msg" : "msgs"}
                               </span>
                             </div>
                           </div>
                         </div>
+                        </button>
                       </li>
                     );
                   })}
@@ -692,12 +816,32 @@ function DashboardContent() {
             </div>
 
             {/* Right Conversation Canvas */}
-            <aside className="flex flex-col bg-[#FBF9F6] lg:col-span-8">
-              <div className="flex items-center justify-between border-b border-[#EFEAE2] bg-white px-6 py-4">
+            <aside
+              className={`flex-col bg-[#FBF9F6] lg:col-span-8 ${
+                mobileShowThread && selectedLead ? "flex" : "hidden lg:flex"
+              }`}
+            >
+              <AnimatePresence mode="wait">
+              <motion.div
+                key={selectedLead?.id ?? "empty"}
+                initial={reduce ? false : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={reduce ? undefined : { opacity: 0 }}
+                transition={{ duration: 0.16 }}
+                className="flex flex-1 flex-col"
+              >
+              <div className="flex items-center justify-between gap-2 border-b border-[#EFEAE2] bg-white px-6 py-4">
                 {selectedLead ? (
                   <>
-                    <div className="flex items-center gap-3">
-                      <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#E8F3EC] text-xs font-semibold text-[#1B4332]">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setMobileShowThread(false)}
+                        className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-full border border-[#E2D9CE] bg-white px-3 text-xs font-medium text-[#3D3832] lg:hidden"
+                      >
+                        ← All
+                      </button>
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#E8F3EC] text-xs font-semibold text-[#1B4332]">
                         {customerInitials(selectedLead.customer_name, selectedLead.customer_phone)}
                       </div>
                       <div>
@@ -707,7 +851,7 @@ function DashboardContent() {
                             selectedLead.customer_phone
                           )}
                         </p>
-                        <p className="text-[11px] text-[#7A7268]">
+                        <p className="text-[11px] text-[#6B645C]">
                           {formatPhoneSublabel(selectedLead.customer_phone)} ·{" "}
                           {formatLanguageLabel(selectedLead.preferred_language)}
                         </p>
@@ -720,24 +864,52 @@ function DashboardContent() {
                     </span>
                   </>
                 ) : (
-                  <h2 className="text-xs font-semibold text-[#7A7268]">
+                  <h2 className="text-xs font-semibold text-[#6B645C]">
                     Customer Chat &amp; Quick Reply
                   </h2>
                 )}
               </div>
 
+              {selectedLead?.state === "ESCALATED" && selectedLead.escalation_reason && (
+                <div className="border-b border-[#F3C6B4] bg-[#FDF6F2] px-6 py-2.5 text-xs text-[#9A3412]">
+                  <span className="font-semibold">Needs attention:</span>{" "}
+                  {formatEscalationReason(selectedLead.escalation_reason)}
+                </div>
+              )}
+
               {!selectedLead ? (
-                <p className="my-auto py-16 text-center text-xs text-[#7A7268]">
+                <p className="my-auto py-16 text-center text-xs text-[#6B645C]">
                   Select a customer on the left to read their chat and reply.
                 </p>
               ) : (
                 <>
-                  {messages.length === 0 ? (
-                    <p className="my-auto py-16 text-center text-xs text-[#7A7268]">
+                  {messagesError ? (
+                    <div
+                      role="alert"
+                      className="m-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#F5C2B4] bg-[#FDF2EE] px-4 py-3 text-xs text-[#9A3412]"
+                    >
+                      <span>{messagesError}</span>
+                      <button
+                        type="button"
+                        onClick={() => void loadLeadMessages(selectedTenantId, selectedLead.id)}
+                        className="rounded-full bg-white px-3 py-1 font-semibold text-[#9A3412] ring-1 ring-inset ring-[#F5C2B4] hover:bg-[#FBF9F6]"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  ) : messagesLoading && messages.length === 0 ? (
+                    <p className="my-auto py-16 text-center text-xs text-[#6B645C]">
+                      Loading messages...
+                    </p>
+                  ) : messages.length === 0 ? (
+                    <p className="my-auto py-16 text-center text-xs text-[#6B645C]">
                       No messages yet.
                     </p>
                   ) : (
-                    <ul className="max-h-[420px] flex-1 space-y-3.5 overflow-y-auto px-6 py-5">
+                    <ul
+                      ref={messagesListRef}
+                      className="max-h-[60dvh] flex-1 space-y-3.5 overflow-y-auto px-6 py-5 lg:max-h-[480px]"
+                    >
                       {messages.map((msg) => {
                         const inbound = msg.direction === "inbound";
                         const isDraft = msg.direction === "draft";
@@ -762,7 +934,7 @@ function DashboardContent() {
                             >
                               <div
                                 className={`mb-1 flex items-center justify-between gap-4 text-[10px] ${
-                                  inbound || isDraft ? "text-[#7A7268]" : "text-white/75"
+                                  inbound || isDraft ? "text-[#6B645C]" : "text-white/75"
                                 }`}
                               >
                                 <span className="font-semibold">
@@ -795,9 +967,10 @@ function DashboardContent() {
                                 <div className="mt-2 space-y-2">
                                   <textarea
                                     rows={3}
+                                    aria-label="Edit AI draft reply"
                                     value={editingDraftText}
                                     onChange={(e) => setEditingDraftText(e.target.value)}
-                                    className="w-full rounded-xl border border-[#E2D9CE] bg-white p-2.5 text-xs text-[#1F1C18] focus:border-[#1B4332] focus:outline-none"
+                                    className="w-full rounded-xl border border-[#E2D9CE] bg-white p-2.5 text-xs text-[#1F1C18] focus:border-[#1B4332] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1B4332]/30"
                                   />
                                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                                     <button
@@ -908,11 +1081,18 @@ function DashboardContent() {
                   <div className="border-t border-[#EFEAE2] bg-white p-4">
                     <textarea
                       rows={2}
+                      aria-label="Write a personal reply to this customer"
                       value={replyText}
                       onChange={(e) => setReplyText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                          e.preventDefault();
+                          void handleOwnerReply(false);
+                        }
+                      }}
                       placeholder="Write a personal reply to this customer..."
                       disabled={sendingReply}
-                      className="w-full rounded-2xl border border-[#E2D9CE] bg-[#FCFBF9] px-3.5 py-2.5 text-xs text-[#1F1C18] placeholder-[#9A9186] focus:border-[#1B4332] focus:bg-white focus:outline-none"
+                      className="w-full rounded-2xl border border-[#E2D9CE] bg-[#FCFBF9] px-3.5 py-2.5 text-xs text-[#1F1C18] placeholder-[#6B645C] focus:border-[#1B4332] focus:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1B4332]/30"
                     />
                     <div className="mt-2.5 flex flex-wrap items-center justify-end gap-2">
                       {selectedLead.state === "ESCALATED" && (
@@ -937,19 +1117,23 @@ function DashboardContent() {
                   </div>
                 </>
               )}
+              </motion.div>
+              </AnimatePresence>
             </aside>
           </div>
           </>
           )}
+          </div>
         </>
       )}
+      </PageFadeIn>
     </main>
   );
 }
 
 export default function DashboardPage() {
   return (
-    <Suspense fallback={<main className="p-8 text-sm text-[#7A7268]">Loading inbox...</main>}>
+    <Suspense fallback={<main className="p-8 text-sm text-[#6B645C]">Loading inbox...</main>}>
       <DashboardContent />
     </Suspense>
   );

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import localFont from "next/font/local";
 import type { ReactNode } from "react";
+import { SessionProvider } from "@/components/SessionProvider";
 import { SiteFooter } from "@/components/SiteFooter";
 import { TopNav } from "@/components/TopNav";
 import "./globals.css";
@@ -40,11 +41,13 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       className={`${plusJakarta.variable} ${fraunces.variable} ${jetbrainsMono.variable}`}
     >
       <body className="min-h-screen bg-[#F6F3EE] font-sans text-[#1F1C18] selection:bg-[#1B4332] selection:text-white">
-        <div className="flex min-h-screen flex-col">
-          <TopNav />
-          <div className="min-w-0 flex-1">{children}</div>
-          <SiteFooter />
-        </div>
+        <SessionProvider>
+          <div className="flex min-h-screen flex-col">
+            <TopNav />
+            <div className="min-w-0 flex-1">{children}</div>
+            <SiteFooter />
+          </div>
+        </SessionProvider>
       </body>
     </html>
   );

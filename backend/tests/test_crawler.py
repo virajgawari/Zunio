@@ -112,3 +112,181 @@ def test_rank_links_drops_listings_when_products_plentiful() -> None:
     out = [u for u, _, _ in rank_links(urls, products_scarce=False)]
     assert out == ["https://s.com/contact", "https://s.com/products/a"]
     assert rank_links(urls, products_scarce=True)[-1][0] == "https://s.com/collections/x"
+
+
+def test_crawl_start_request_requires_permission() -> None:
+    import asyncio
+    import uuid
+    from unittest.mock import AsyncMock, MagicMock
+
+    import pytest
+    from fastapi import BackgroundTasks, HTTPException
+
+    from app.api.catalog import CrawlStartRequest, start_website_crawl
+
+    req = CrawlStartRequest(url="https://shop.com")
+    assert req.permission_confirmed is False
+
+    mock_db = AsyncMock()
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = MagicMock(id=uuid.uuid4())
+    mock_db.execute.return_value = mock_result
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(
+            start_website_crawl(
+                tenant_id=uuid.uuid4(),
+                payload=req,
+                background=BackgroundTasks(),
+                db=mock_db,
+                runner=AsyncMock(),
+                _auth=None,
+            )
+        )
+    assert exc_info.value.status_code == 400
+    assert "permission" in exc_info.value.detail.lower()
+
+
+def test_job_item_pages_not_crawled() -> None:
+    import uuid
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from app.api.catalog import _job_item
+
+    now = datetime.now(timezone.utc)
+    running = SimpleNamespace(
+        id=uuid.uuid4(),
+        root_url="https://clinic.com",
+        status="running",
+        page_limit=50,
+        pages_found=50,
+        pages_done=12,
+        pages_failed=0,
+        pages_available=120,
+        products_available=0,
+        products_planned=0,
+        error=None,
+        started_at=now,
+        finished_at=None,
+    )
+    assert _job_item(running).pages_not_crawled == 70
+
+    done = SimpleNamespace(
+        **{**running.__dict__, "status": "done", "pages_done": 48, "pages_failed": 2}
+    )
+    assert _job_item(done).pages_not_crawled == 72
+
+    legacy = SimpleNamespace(
+        **{**running.__dict__, "status": "done", "pages_done": 50, "pages_available": 0}
+    )
+    assert _job_item(legacy).pages_not_crawled == 0
+
+
+def test_get_website_crawl_products_enabled_flag() -> None:
+    import asyncio
+    import uuid
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.api.catalog import get_website_crawl
+
+    now = datetime.now(timezone.utc)
+
+    def _run(business_type: str, products_enabled: bool):
+        tenant_id = uuid.uuid4()
+        tenant = SimpleNamespace(
+            id=tenant_id,
+            plan_tier="starter",
+            business_type=business_type,
+            products_enabled=products_enabled,
+        )
+        job = SimpleNamespace(
+            id=uuid.uuid4(),
+            root_url="https://example.com",
+            status="done",
+            page_limit=50,
+            pages_found=50,
+            pages_done=50,
+            pages_failed=0,
+            pages_available=110,
+            products_available=0,
+            products_planned=0,
+            error=None,
+            started_at=now,
+            finished_at=now,
+        )
+
+        r_tenant = MagicMock()
+        r_tenant.scalar_one_or_none.return_value = tenant
+        r_job = MagicMock()
+        r_job.scalar_one_or_none.return_value = job
+        r_pages = MagicMock()
+        r_pages.scalars.return_value.all.return_value = []
+        r_prod = MagicMock()
+        r_prod.scalar_one.return_value = 0
+
+        mock_db = AsyncMock()
+        mock_db.execute.side_effect = [r_tenant, r_job, r_pages, r_prod]
+        return asyncio.run(get_website_crawl(tenant_id=tenant_id, db=mock_db, _auth=None))
+
+    service_res = _run("service", False)
+    assert service_res.products_enabled is False
+    assert service_res.job is not None
+    assert service_res.job.pages_available == 110
+    assert service_res.job.pages_not_crawled == 60
+
+    store_res = _run("online_store", True)
+    assert store_res.products_enabled is True
+    assert store_res.job is not None
+    assert store_res.job.pages_not_crawled == 60
+
+
+def test_start_crawl_clears_previous_crawl_data(monkeypatch) -> None:
+    import asyncio
+    import uuid
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.core.models import CrawlJob, CrawlPage
+    from app.services import crawler
+
+    tenant_id = uuid.uuid4()
+    tenant = SimpleNamespace(id=tenant_id, plan_tier="starter", plan_status="active")
+
+    mock_db = AsyncMock()
+    added: list[object] = []
+
+    def _add(obj: object) -> None:
+        if getattr(obj, "id", None) is None:
+            setattr(obj, "id", uuid.uuid4())
+        added.append(obj)
+
+    mock_db.add = MagicMock(side_effect=_add)
+
+    invalidated: list[uuid.UUID] = []
+    monkeypatch.setattr(crawler, "invalidate_tenant", lambda tid: invalidated.append(tid))
+
+    job = asyncio.run(crawler.start_crawl(mock_db, tenant, "https://shop.com/"))
+
+    # Expect 1 update (cancel running jobs) + 3 deletes (crawl_pages, url chunks, crawl products).
+    assert mock_db.execute.call_count == 4
+    stmts = [call.args[0] for call in mock_db.execute.call_args_list]
+    sqls = [str(s) for s in stmts]
+    assert "UPDATE crawl_jobs" in sqls[0]
+    assert "DELETE FROM crawl_pages" in sqls[1] and "tenant_id" in sqls[1]
+    assert "DELETE FROM knowledge_chunks" in sqls[2] and "source_type" in sqls[2] and "tenant_id" in sqls[2]
+    assert "DELETE FROM products" in sqls[3] and "source" in sqls[3] and "tenant_id" in sqls[3]
+
+    jobs_added = [o for o in added if isinstance(o, CrawlJob)]
+    pages_added = [o for o in added if isinstance(o, CrawlPage)]
+    assert len(jobs_added) == 1
+    assert len(pages_added) == 1
+    assert pages_added[0].url == "https://shop.com/"
+    assert pages_added[0].depth == 0
+    assert job.pages_found == 1
+    assert job.pages_available == 1
+    assert invalidated == [tenant_id]
+    mock_db.commit.assert_awaited_once()
+    mock_db.refresh.assert_awaited_once_with(job)

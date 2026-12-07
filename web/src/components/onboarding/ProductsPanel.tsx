@@ -20,25 +20,37 @@ const SOURCE_STYLE: Record<Product["source"], string> = {
   manual: "bg-[#F5EDE0] text-[#7A5A1E]",
 };
 
+const SOURCE_LABEL: Record<Product["source"], string> = {
+  crawl: "Website",
+  csv: "CSV",
+  manual: "Added",
+};
+
 /** Product catalogue: CSV upload + template, table with source badge, active toggle, delete. */
 export function ProductsPanel({ tenantId, refreshKey = 0 }: { tenantId: string; refreshKey?: number }) {
   const [products, setProducts] = useState<Product[]>([]);
   const [total, setTotal] = useState(0);
   const [limit, setLimit] = useState(0);
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [showImport, setShowImport] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
+    setLoading(true);
     try {
       const r = await api.listProducts(tenantId);
       setProducts(r.products);
       setTotal(r.total);
       setLimit(r.limit);
+      setError(null);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Could not load products.");
+    } finally {
+      setLoading(false);
     }
   }, [tenantId]);
 
@@ -77,12 +89,12 @@ export function ProductsPanel({ tenantId, refreshKey = 0 }: { tenantId: string; 
   }
 
   async function remove(p: Product) {
-    if (!window.confirm(`Delete "${p.name}"?`)) return;
     setError(null);
     try {
       await api.deleteProduct(tenantId, p.id);
       setProducts((prev) => prev.filter((x) => x.id !== p.id));
       setTotal((t) => Math.max(0, t - 1));
+      setConfirmDeleteId(null);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Could not delete the product.");
     }
@@ -90,11 +102,12 @@ export function ProductsPanel({ tenantId, refreshKey = 0 }: { tenantId: string; 
 
   function downloadTemplate() {
     const blob = new Blob([TEMPLATE_CSV], { type: "text/csv" });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
+    a.href = url;
     a.download = "products-template.csv";
     a.click();
-    URL.revokeObjectURL(a.href);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   return (
@@ -138,16 +151,38 @@ export function ProductsPanel({ tenantId, refreshKey = 0 }: { tenantId: string; 
         </button>
       </div>
 
-      {error && <p className="text-xs text-red-700">{error}</p>}
-      {notice && <p className="text-xs text-[#1B4332]">{notice}</p>}
+      {error && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#F5C2B4] bg-[#FDF2EE] px-3 py-2 text-xs text-[#9A3412]"
+        >
+          <span>{error}</span>
+          {products.length === 0 && (
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="rounded-full bg-white px-3 py-1 font-semibold text-[#9A3412] ring-1 ring-inset ring-[#F5C2B4] hover:bg-[#FBF9F6]"
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      )}
+      {notice && (
+        <p role="status" aria-live="polite" className="text-xs text-[#1B4332]">
+          {notice}
+        </p>
+      )}
 
-      {products.length > 0 ? (
+      {loading && products.length === 0 ? (
+        <p className="text-xs text-[#6B645C]">Loading products...</p>
+      ) : products.length > 0 ? (
         <div className="max-h-96 overflow-auto rounded-lg border border-[#E2D9CE] bg-white">
           <table className="w-full text-left text-xs">
-            <thead className="sticky top-0 bg-[#F7F2EA] text-[#6B6358]">
+            <thead className="sticky top-0 bg-[#F7F2EA] text-[#6B645C]">
               <tr>
                 <th className="px-3 py-2">Product</th>
-                <th className="px-3 py-2">Price</th>
+                <th className="whitespace-nowrap px-3 py-2">Price</th>
                 <th className="px-3 py-2">Source</th>
                 <th className="px-3 py-2">Active</th>
                 <th className="px-3 py-2" />
@@ -159,12 +194,12 @@ export function ProductsPanel({ tenantId, refreshKey = 0 }: { tenantId: string; 
                   <td className="max-w-[16rem] truncate px-3 py-2 font-medium text-[#1F1C18]">
                     {p.name}
                   </td>
-                  <td className="px-3 py-2 text-[#3D3833]">
+                  <td className="whitespace-nowrap px-3 py-2 text-[#3D3833]">
                     {p.price != null && p.price !== "" ? `${p.currency} ${p.price}` : "—"}
                   </td>
                   <td className="px-3 py-2">
                     <span className={`rounded-full px-2 py-0.5 ${SOURCE_STYLE[p.source]}`}>
-                      {p.source}
+                      {SOURCE_LABEL[p.source] ?? p.source}
                     </span>
                   </td>
                   <td className="px-3 py-2">
@@ -175,14 +210,34 @@ export function ProductsPanel({ tenantId, refreshKey = 0 }: { tenantId: string; 
                       aria-label={`Show ${p.name} in chat`}
                     />
                   </td>
-                  <td className="px-3 py-2 text-right">
-                    <button
-                      type="button"
-                      onClick={() => remove(p)}
-                      className="text-red-700 hover:underline"
-                    >
-                      Delete
-                    </button>
+                  <td className="whitespace-nowrap px-3 py-2 text-right">
+                    {confirmDeleteId === p.id ? (
+                      <span className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void remove(p)}
+                          className="font-semibold text-[#9A3412] hover:underline"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="text-[#6B645C] hover:text-[#1F1C18]"
+                        >
+                          Cancel
+                        </button>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={`Delete ${p.name}`}
+                        onClick={() => setConfirmDeleteId(p.id)}
+                        className="text-[#C25934] hover:underline"
+                      >
+                        Delete
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -190,7 +245,7 @@ export function ProductsPanel({ tenantId, refreshKey = 0 }: { tenantId: string; 
           </table>
         </div>
       ) : (
-        <p className="text-xs text-[#6B6358]">No products yet.</p>
+        <p className="text-xs text-[#6B645C]">No products yet.</p>
       )}
     </div>
   );

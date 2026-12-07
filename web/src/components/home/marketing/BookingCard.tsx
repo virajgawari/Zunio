@@ -2,6 +2,7 @@
 
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useEffect, useState } from "react";
+import { WHATSAPP_COMING_SOON } from "@/lib/features";
 
 const SCENARIOS = [
   { biz: "Dental clinic", ask: "Teeth cleaning ka rate kya hai?", item: "Scaling & polishing", price: "₹1,200", slot: "Tomorrow · 5:00 PM" },
@@ -15,10 +16,11 @@ export default function BookingCard() {
   const reduce = useReducedMotion();
   const [n, setN] = useState(0);
   const [step, setStep] = useState(reduce ? STEPS : 1);
+  const [paused, setPaused] = useState(false);
   const s = SCENARIOS[n];
 
   useEffect(() => {
-    if (reduce) return;
+    if (reduce || paused) return;
     const t = setTimeout(
       () => {
         if (step >= STEPS) {
@@ -29,28 +31,30 @@ export default function BookingCard() {
       step >= STEPS ? 3800 : 1300,
     );
     return () => clearTimeout(t);
-  }, [step, reduce]);
+  }, [step, reduce, paused]);
 
   const fade = { initial: reduce ? false : { opacity: 0, y: 14 }, animate: { opacity: 1, y: 0 } } as const;
 
   return (
     <div className="w-full rounded-3xl bg-white p-5 shadow-[0_30px_70px_-30px_rgba(27,67,50,0.5)] ring-1 ring-[#E2D9CE] sm:p-6">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <span className="relative flex h-2.5 w-2.5">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#40916C] opacity-60" />
+          <span className="relative flex h-2.5 w-2.5 shrink-0">
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#40916C] opacity-60 motion-reduce:animate-none" />
             <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[#1B4332]" />
           </span>
-          <p className="text-xs font-semibold uppercase tracking-wider text-[#1B4332]">Live on WhatsApp</p>
+          <p className="text-xs font-semibold uppercase tracking-wider text-[#1B4332]">
+            {WHATSAPP_COMING_SOON ? "Live on web & booking link" : "Live on WhatsApp"}
+          </p>
         </div>
         <AnimatePresence mode="wait">
-          <motion.span key={s.biz} initial={reduce ? false : { opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="rounded-full bg-[#F3EEE6] px-3 py-1 text-xs font-semibold text-[#3D3832]">
+          <motion.span key={s.biz} initial={reduce ? false : { opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="shrink-0 rounded-full bg-[#F3EEE6] px-3 py-1 text-xs font-semibold text-[#3D3832]">
             {s.biz}
           </motion.span>
         </AnimatePresence>
       </div>
 
-      <div className="mt-5 min-h-[17rem] space-y-3" aria-live="polite">
+      <div className="mt-5 min-h-[17rem] space-y-3">
         <AnimatePresence initial={false} mode="popLayout">
           {step >= 1 && (
             <motion.div key={`${n}-ask`} {...fade} className="ml-auto w-fit max-w-[85%] rounded-2xl rounded-br-md bg-[#DCF8C6] px-4 py-2.5 text-sm text-[#1F1C18]">
@@ -95,11 +99,35 @@ export default function BookingCard() {
       </div>
 
       <div className="mt-4 flex items-center justify-between border-t border-[#EFE8DD] pt-3 text-xs text-[#6B645C]">
-        <span>Replied in 4 sec</span>
-        <div className="flex gap-1.5" aria-hidden="true">
-          {SCENARIOS.map((_, k) => (
-            <span key={k} className={`h-1.5 rounded-full transition-all ${k === n ? "w-5 bg-[#1B4332]" : "w-1.5 bg-[#D8CFC2]"}`} />
-          ))}
+        <span>
+          {step >= 3 ? "Replied in 4 sec" : step === 2 ? "Checking rate card…" : "Customer enquiry"}
+        </span>
+        <div className="flex items-center gap-2">
+          {!reduce && (
+            <button
+              type="button"
+              onClick={() => setPaused((p) => !p)}
+              aria-pressed={paused}
+              className="rounded-full border border-[#E2D9CE] px-2.5 py-0.5 text-[11px] font-medium text-[#3D3832] hover:bg-[#F3EEE6]"
+            >
+              {paused ? "Play" : "Pause"}
+            </button>
+          )}
+          <div className="flex gap-1.5" role="group" aria-label="Sample business scenarios">
+            {SCENARIOS.map((sc, k) => (
+              <button
+                key={sc.biz}
+                type="button"
+                aria-label={`Show ${sc.biz} example`}
+                aria-current={k === n ? "true" : undefined}
+                onClick={() => {
+                  setN(k);
+                  setStep(STEPS);
+                }}
+                className={`h-2 rounded-full transition-all ${k === n ? "w-5 bg-[#1B4332]" : "w-2 bg-[#D8CFC2] hover:bg-[#B8AEA0]"}`}
+              />
+            ))}
+          </div>
         </div>
       </div>
     </div>

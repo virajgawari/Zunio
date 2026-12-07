@@ -15,7 +15,7 @@ function CountUp({ to, suffix = "" }: { to: number; suffix?: string }) {
   }, [inView, to, reduce]);
   return (
     <span ref={ref}>
-      {n}
+      {reduce ? to : n}
       {suffix}
     </span>
   );

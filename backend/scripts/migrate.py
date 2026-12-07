@@ -78,6 +78,7 @@ EXPECTED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("messages", "attachments"),
     ("crawl_jobs", "products_available"),
     ("crawl_jobs", "products_planned"),
+    ("crawl_jobs", "pages_available"),
 )
 
 

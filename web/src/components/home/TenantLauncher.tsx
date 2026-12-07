@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
-import { api, type Tenant } from "@/lib/api";
+import { api, ApiError, type Tenant } from "@/lib/api";
 
 function formatCategory(category: string): string {
   switch (category.toLowerCase()) {
@@ -32,14 +32,27 @@ function businessInitials(name: string): string {
 export default function TenantLauncher() {
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const loadTenants = useCallback(async () => {
+    setLoadError(null);
+    setLoaded(false);
+    try {
+      const list = await api.listTenants();
+      setTenants(list);
+    } catch (err) {
+      setTenants([]);
+      setLoadError(
+        err instanceof ApiError ? err.message : "Could not load your businesses. Please try again."
+      );
+    } finally {
+      setLoaded(true);
+    }
+  }, []);
 
   useEffect(() => {
-    api
-      .listTenants()
-      .then(setTenants)
-      .catch(() => setTenants([]))
-      .finally(() => setLoaded(true));
-  }, []);
+    void loadTenants();
+  }, [loadTenants]);
 
   const reduce = useReducedMotion();
   const primaryTenant = tenants[0] ?? null;
@@ -91,6 +104,29 @@ export default function TenantLauncher() {
 
           {!loaded ? (
             <div className="relative py-12 text-sm text-[#D8F3DC]/80">Loading your front desk…</div>
+          ) : loadError ? (
+            <div role="alert" className="relative flex flex-col justify-between py-2">
+              <div>
+                <span className="inline-flex items-center gap-2 rounded-full bg-white/12 px-3 py-1 text-xs font-medium text-[#F5C2B4]">
+                  Connection issue
+                </span>
+                <h2 className="font-display mt-4 text-2xl font-semibold text-white">
+                  Could not load your front desk
+                </h2>
+                <p className="mt-2 max-w-md text-sm leading-relaxed text-[#D8F3DC]/85">
+                  {loadError}
+                </p>
+              </div>
+              <div className="mt-7 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => void loadTenants()}
+                  className="inline-flex min-h-11 items-center rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-[#1B4332] hover:bg-[#F6F3EE]"
+                >
+                  Retry
+                </button>
+              </div>
+            </div>
           ) : primaryTenant ? (
             <>
               <div className="relative">
@@ -140,6 +176,7 @@ export default function TenantLauncher() {
                   <Link
                     href={`/b/${primaryTenant.public_slug}`}
                     target="_blank"
+                    rel="noopener noreferrer"
                     className="rounded-full bg-white/12 px-4 py-2 text-xs font-semibold text-[#D8F3DC] ring-1 ring-inset ring-white/20 transition-colors hover:bg-white/20"
                   >
                     Customer Booking Page ↗
@@ -164,15 +201,9 @@ export default function TenantLauncher() {
               <div className="mt-7 flex flex-wrap items-center gap-3">
                 <Link
                   href="/onboarding"
-                  className="inline-flex rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-[#1B4332] hover:bg-[#F6F3EE]"
+                  className="inline-flex min-h-11 items-center rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-[#1B4332] hover:bg-[#F6F3EE]"
                 >
                   Start Setup &rarr;
-                </Link>
-                <Link
-                  href="/login"
-                  className="inline-flex rounded-full px-4 py-2.5 text-sm font-semibold text-[#D8F3DC] ring-1 ring-inset ring-white/25 hover:bg-white/10"
-                >
-                  Log in
                 </Link>
               </div>
             </div>
@@ -191,12 +222,20 @@ export default function TenantLauncher() {
 
             <ol className="mt-5 divide-y divide-[#EFEAE2]">
               <li className="py-3 first:pt-0">
-                <Link href="/onboarding" className="group flex items-start justify-between gap-3">
+                <Link
+                  href={primaryTenant ? `/onboarding?tenant=${primaryTenant.id}` : "/onboarding"}
+                  className="group flex items-start justify-between gap-3"
+                >
                   <div>
-                    <p className="text-xs font-semibold text-[#1F1C18] group-hover:text-[#1B4332]">
-                      1. Add prices &amp; open hours
+                    <p className="flex items-center gap-2 text-xs font-semibold text-[#1F1C18] group-hover:text-[#1B4332]">
+                      <span>1. Add prices &amp; open hours</span>
+                      {primaryTenant && (
+                        <span className="rounded-full bg-[#E8F3EC] px-2 py-0.5 text-[10px] font-semibold text-[#1B4332]">
+                          ✓ Done
+                        </span>
+                      )}
                     </p>
-                    <p className="mt-0.5 text-xs text-[#7A7268]">
+                    <p className="mt-0.5 text-xs text-[#6B645C]">
                       Paste or upload your rate card so prices are always verified.
                     </p>
                   </div>
@@ -213,7 +252,7 @@ export default function TenantLauncher() {
                     <p className="text-xs font-semibold text-[#1F1C18] group-hover:text-[#1B4332]">
                       2. Preview your AI receptionist
                     </p>
-                    <p className="mt-0.5 text-xs text-[#7A7268]">
+                    <p className="mt-0.5 text-xs text-[#6B645C]">
                       Ask a price or booking question in English, Hindi, or Marathi.
                     </p>
                   </div>
@@ -227,10 +266,15 @@ export default function TenantLauncher() {
                   className="group flex items-start justify-between gap-3"
                 >
                   <div>
-                    <p className="text-xs font-semibold text-[#1F1C18] group-hover:text-[#1B4332]">
-                      3. Print QR standee &amp; share link
+                    <p className="flex items-center gap-2 text-xs font-semibold text-[#1F1C18] group-hover:text-[#1B4332]">
+                      <span>3. Print QR standee &amp; share link</span>
+                      {primaryTenant?.public_slug && (
+                        <span className="rounded-full bg-[#E8F3EC] px-2 py-0.5 text-[10px] font-semibold text-[#1B4332]">
+                          ✓ Done
+                        </span>
+                      )}
                     </p>
-                    <p className="mt-0.5 text-xs text-[#7A7268]">
+                    <p className="mt-0.5 text-xs text-[#6B645C]">
                       Open Customer Inbox to grab your counter QR &amp; Instagram bio link.
                     </p>
                   </div>
@@ -245,31 +289,52 @@ export default function TenantLauncher() {
       {/* Additional Businesses (only shown if > 1) */}
       {otherTenants.length > 0 && (
         <section className="mt-6">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-[#7A7268]">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-[#6B645C]">
             Other Businesses ({otherTenants.length})
           </h2>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             {otherTenants.map((t) => (
               <div
                 key={t.id}
-                className="card-elevated flex items-center justify-between gap-4 rounded-2xl px-5 py-4"
+                className="card-elevated flex flex-wrap items-center justify-between gap-4 rounded-2xl px-5 py-4"
               >
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold text-[#1F1C18]">{t.business_name}</p>
-                  <p className="text-xs text-[#7A7268]">{formatCategory(t.business_category)}</p>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="truncate text-sm font-semibold text-[#1F1C18]">{t.business_name}</p>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        t.automation_mode === "autopilot"
+                          ? "bg-[#E8F3EC] text-[#1B4332]"
+                          : "bg-[#EFEAE2] text-[#6B645C]"
+                      }`}
+                    >
+                      {t.automation_mode === "autopilot" ? "Auto-Pilot" : "Draft"}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#6B645C]">{formatCategory(t.business_category)}</p>
+                  {t.public_slug && (
+                    <Link
+                      href={`/b/${t.public_slug}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-0.5 inline-block truncate font-mono text-[11px] text-[#1B4332] hover:underline"
+                    >
+                      /b/{t.public_slug} ↗
+                    </Link>
+                  )}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   <Link
                     href={`/dashboard?tenant=${t.id}`}
-                    className="rounded-full bg-[#1B4332] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#143326]"
+                    className="inline-flex min-h-10 items-center rounded-full bg-[#1B4332] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#143326]"
                   >
                     Inbox
                   </Link>
                   <Link
                     href={`/chat?tenant=${t.id}`}
-                    className="rounded-full border border-[#E2D9CE] bg-[#FCFBF9] px-3 py-1.5 text-xs font-medium text-[#3D3832] hover:bg-[#F3EEE6]"
+                    className="inline-flex min-h-10 items-center rounded-full border border-[#E2D9CE] bg-[#FCFBF9] px-3 py-1.5 text-xs font-medium text-[#3D3832] hover:bg-[#F3EEE6]"
                   >
-                    Test
+                    Test Chat
                   </Link>
                 </div>
               </div>

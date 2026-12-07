@@ -398,6 +398,7 @@ CREATE TABLE IF NOT EXISTS crawl_jobs (
 
 ALTER TABLE crawl_jobs ADD COLUMN IF NOT EXISTS products_available INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE crawl_jobs ADD COLUMN IF NOT EXISTS products_planned INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE crawl_jobs ADD COLUMN IF NOT EXISTS pages_available INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_crawl_jobs_tenant_started ON crawl_jobs (tenant_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_crawl_jobs_status ON crawl_jobs (status);
 

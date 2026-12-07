@@ -1,11 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { DraftNotice, TrustPage, TrustSection } from "@/components/TrustPage";
-import { SITE, SUPPORT_CONTACT_TEXT } from "@/lib/site";
+import { SITE, SITE_IS_DRAFT, SUPPORT_CONTACT_TEXT } from "@/lib/site";
 
 export const metadata: Metadata = { title: `Terms of Service · ${SITE.productName}` };
 
-const isDraft = SITE.legalName.startsWith("[");
+const isDraft = SITE_IS_DRAFT;
 
 export default function TermsPage() {
   return (
@@ -54,15 +54,19 @@ export default function TermsPage() {
       <TrustSection heading="Plans and billing">
         <p>
           Prices are listed on the <Link href="/pricing" className="underline">pricing page</Link>.
-          Subscriptions renew monthly until cancelled. [Owner: state the cancellation and refund
-          policy.]
+          Subscriptions renew monthly until cancelled. You can cancel at any time before your next
+          billing date; access continues until the end of the current paid period, and
+          partial-period refunds are not provided unless required by law.
         </p>
       </TrustSection>
 
       <TrustSection heading="Availability and liability">
         <p>
-          We work to keep the service available but cannot guarantee it will be uninterrupted.
-          [Owner: add limitation-of-liability terms reviewed by a lawyer.]
+          We work to keep the service available but cannot guarantee it will be uninterrupted. The
+          service is provided &quot;as is&quot; and &quot;as available&quot;. To the maximum extent
+          permitted by law, we are not liable for indirect or consequential damages, and our
+          aggregate liability for any claim is limited to the fees you paid us in the 3 months
+          before the claim arose.
         </p>
       </TrustSection>
 
@@ -76,7 +80,15 @@ export default function TermsPage() {
       <TrustSection heading="Governing law & contact">
         <p>
           These terms are governed by the laws of India; courts in {SITE.jurisdiction} have
-          jurisdiction. Questions: {SUPPORT_CONTACT_TEXT}.
+          jurisdiction. Questions:{" "}
+          {SITE.supportEmail ? (
+            <a href={`mailto:${SITE.supportEmail}`} className="underline">
+              {SITE.supportEmail}
+            </a>
+          ) : (
+            SUPPORT_CONTACT_TEXT
+          )}
+          .
         </p>
       </TrustSection>
     </TrustPage>

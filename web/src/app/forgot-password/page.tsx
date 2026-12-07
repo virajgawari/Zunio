@@ -6,7 +6,7 @@ import { useState } from "react";
 import { api, ApiError } from "@/lib/api";
 
 const inputClass =
-  "mt-1.5 w-full rounded-xl border border-[#E2D9CE] bg-[#FCFBF9] px-3.5 py-2.5 text-sm text-[#1F1C18] placeholder:text-[#9A9186] focus:border-[#1B4332] focus:bg-white focus:outline-none transition-colors";
+  "mt-1.5 w-full rounded-xl border border-[#E2D9CE] bg-[#FCFBF9] px-3.5 py-2.5 text-sm text-[#1F1C18] placeholder:text-[#6B645C] focus:border-[#1B4332] focus:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1B4332]/30 transition-colors";
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
@@ -31,7 +31,7 @@ export default function ForgotPasswordPage() {
   };
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-5 py-12">
+    <main className="mx-auto flex min-h-full max-w-md flex-col justify-center px-5 py-12">
       <Link href="/" className="mb-6 text-center">
         <span className="font-display text-2xl font-semibold tracking-tight text-[#1F1C18]">
           ZeroLeak
@@ -56,30 +56,48 @@ export default function ForgotPasswordPage() {
         )}
 
         {sent ? (
-          <div
-            role="status"
-            className="mt-5 rounded-2xl border border-[#BFD8C8] bg-[#F0F7F3] px-4 py-3 text-sm text-[#1B4332]"
-          >
-            {sent} The link is valid for 30 minutes.
+          <div className="mt-5 space-y-3">
+            <div
+              role="status"
+              className="rounded-2xl border border-[#BFD8C8] bg-[#F0F7F3] px-4 py-3 text-sm text-[#1B4332]"
+            >
+              {sent} The link is valid for 30 minutes.
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSent(null);
+                setError(null);
+              }}
+              className="min-h-11 w-full rounded-full border border-[#E2D9CE] bg-[#FCFBF9] px-5 py-2.5 text-sm font-semibold text-[#1F1C18] transition-colors hover:border-[#1B4332]"
+            >
+              Resend or try another email
+            </button>
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="mt-5 space-y-4">
-            <label className="block">
-              <span className="text-xs font-medium text-[#374151]">Owner email</span>
+            <div>
+              <label htmlFor="forgot-email" className="block text-xs font-medium text-[#3D3832]">
+                Owner email
+              </label>
               <input
+                id="forgot-email"
                 required
                 type="email"
                 autoComplete="email"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (error) setError(null);
+                }}
                 placeholder="ananya@smilecare.in"
                 className={inputClass}
               />
-            </label>
+            </div>
             <button
               type="submit"
               disabled={busy}
-              className="w-full rounded-full bg-[#1B4332] px-6 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-[#143326] disabled:opacity-50"
+              className="min-h-11 w-full rounded-full bg-[#1B4332] px-6 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-[#143326] disabled:opacity-50"
             >
               {busy ? "Sending..." : "Send reset link"}
             </button>

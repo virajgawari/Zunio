@@ -1,8 +1,9 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useState } from "react";
-import { api, ApiError, type BusinessType, type Tenant } from "@/lib/api";
+import { useEffect, useState } from "react";
+import { api, ApiError, type BusinessType, type StructuredAddress, type Tenant } from "@/lib/api";
+import { safeUrl } from "@/lib/safeUrl";
 
 const LocationPicker = dynamic(
   () => import("./LocationPicker").then((m) => m.LocationPicker),
@@ -29,7 +30,99 @@ const CATEGORY_SUGGESTIONS = [
 ];
 
 const inputClass =
-  "mt-1.5 block w-full rounded-md border border-[#E2D9CE] bg-white px-3 py-2 text-sm text-[#1F1C18] focus:border-[#1B4332] focus:outline-none";
+  "mt-1.5 block w-full rounded-md border border-[#E2D9CE] bg-white px-3 py-2 text-sm text-[#1F1C18] focus:border-[#1B4332] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1B4332]/30";
+
+const KNOWN_COUNTRIES = new Set([
+  "india",
+  "united states",
+  "usa",
+  "united kingdom",
+  "uk",
+  "uae",
+  "united arab emirates",
+  "singapore",
+  "australia",
+  "canada",
+  "germany",
+]);
+
+export function formatAddress(parts: StructuredAddress): string {
+  return [
+    parts.building_or_unit,
+    parts.street,
+    parts.landmark,
+    parts.city,
+    parts.state,
+    parts.postal_code,
+    parts.country,
+  ]
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .join(", ");
+}
+
+export function parseAddress(raw: string | null | undefined): StructuredAddress {
+  const empty: StructuredAddress = {
+    building_or_unit: "",
+    street: "",
+    landmark: "",
+    city: "",
+    state: "",
+    postal_code: "",
+    country: "India",
+  };
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return empty;
+
+  const segments = trimmed
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (segments.length === 0) return empty;
+
+  let country = "";
+  if (segments.length > 1 && KNOWN_COUNTRIES.has(segments[segments.length - 1].toLowerCase())) {
+    country = segments.pop()!;
+  }
+
+  let postal_code = "";
+  if (segments.length > 1 && /^(?=.*\d)[A-Za-z0-9 -]{4,10}$/.test(segments[segments.length - 1])) {
+    postal_code = segments.pop()!;
+  }
+
+  const out: StructuredAddress = {
+    building_or_unit: "",
+    street: "",
+    landmark: "",
+    city: "",
+    state: "",
+    postal_code,
+    country: country || "India",
+  };
+
+  if (segments.length === 1) {
+    out.street = segments[0];
+  } else if (segments.length === 2) {
+    out.street = segments[0];
+    out.city = segments[1];
+  } else if (segments.length === 3) {
+    out.building_or_unit = segments[0];
+    out.street = segments[1];
+    out.city = segments[2];
+  } else if (segments.length === 4) {
+    out.building_or_unit = segments[0];
+    out.street = segments[1];
+    out.city = segments[2];
+    out.state = segments[3];
+  } else {
+    out.building_or_unit = segments[0];
+    out.street = segments[1];
+    out.landmark = segments.slice(2, segments.length - 2).join(", ");
+    out.city = segments[segments.length - 2];
+    out.state = segments[segments.length - 1];
+  }
+  return out;
+}
 
 /** Step 1 (create): type cards + free-text category. */
 export function BusinessTypeFields({
@@ -47,11 +140,12 @@ export function BusinessTypeFields({
     <div className="space-y-4 sm:col-span-2">
       <div>
         <span className="text-xs font-medium text-[#3D3833]">What does your business do?</span>
-        <div className="mt-1.5 grid grid-cols-2 gap-2 sm:grid-cols-5">
+        <div className="mt-1.5 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
           {BUSINESS_TYPE_OPTIONS.map((o) => (
             <button
               key={o.value}
               type="button"
+              aria-pressed={businessType === o.value}
               onClick={() => onType(o.value)}
               className={`rounded-xl border px-3 py-2 text-left text-xs transition-colors ${
                 businessType === o.value
@@ -100,12 +194,32 @@ export function BusinessProfileCard({
   const [products, setProducts] = useState(tenant.products_enabled === true);
   const [location, setLocation] = useState(tenant.location_enabled !== false);
   const [website, setWebsite] = useState(tenant.website_url ?? "");
-  const [address, setAddress] = useState(tenant.address ?? "");
+  const [addressParts, setAddressParts] = useState<StructuredAddress>(() => parseAddress(tenant.address));
   const [lat, setLat] = useState<number | null>(tenant.latitude ?? null);
   const [lon, setLon] = useState<number | null>(tenant.longitude ?? null);
   const [pinTouched, setPinTouched] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [geocoding, setGeocoding] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    setWebsite(tenant.website_url ?? "");
+  }, [tenant.website_url]);
+
+  const updateAddressField = (field: keyof StructuredAddress, value: string) => {
+    setAddressParts((prev) => ({ ...prev, [field]: value }));
+    setPinTouched(false);
+  };
+
+  const formattedAddress = formatAddress(addressParts);
+  const hasAddressDetails = Boolean(
+    addressParts.building_or_unit.trim() ||
+      addressParts.street.trim() ||
+      addressParts.landmark.trim() ||
+      addressParts.city.trim() ||
+      addressParts.state.trim() ||
+      addressParts.postal_code.trim()
+  );
 
   const pickType = (t: BusinessType) => {
     const o = BUSINESS_TYPE_OPTIONS.find((x) => x.value === t)!;
@@ -114,20 +228,67 @@ export function BusinessProfileCard({
     setProducts(o.products);
   };
 
+  const findOnMap = async () => {
+    if (!hasAddressDetails) {
+      setMsg({ ok: false, text: "Enter at least a street, city, or PIN code before finding on map." });
+      return;
+    }
+    setGeocoding(true);
+    setMsg(null);
+    try {
+      const res = await api.geocodeAddress(tenant.id, { address_parts: addressParts });
+      if (res.found && res.latitude != null && res.longitude != null) {
+        setLat(res.latitude);
+        setLon(res.longitude);
+        setPinTouched(true);
+        setMsg({
+          ok: true,
+          text: "Pin found on map — drag to fine-tune, then click Save profile.",
+        });
+      } else {
+        setMsg({
+          ok: false,
+          text: "Couldn't find that address automatically. Click the map to place your pin.",
+        });
+      }
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof ApiError ? err.message : "Could not look up address." });
+    } finally {
+      setGeocoding(false);
+    }
+  };
+
   const save = async (opts: { geocode: boolean }) => {
+    const trimmedWebsite = website.trim();
+    if (trimmedWebsite && !safeUrl(trimmedWebsite)) {
+      setMsg({ ok: false, text: "Enter a full website URL starting with http:// or https://" });
+      return;
+    }
     setBusy(true);
     setMsg(null);
     try {
+      const nextAddress = hasAddressDetails ? formattedAddress : "";
       const payload: Parameters<typeof api.updateProfile>[1] = {
         business_type: type,
         business_category: category.trim() || tenant.business_category,
         booking_enabled: booking,
         products_enabled: products,
         location_enabled: location,
-        website_url: website.trim() || null,
-        address: address.trim() || null,
+        website_url: trimmedWebsite || null,
+        address: nextAddress || null,
+        address_parts: hasAddressDetails
+          ? addressParts
+          : {
+              building_or_unit: "",
+              street: "",
+              landmark: "",
+              city: "",
+              state: "",
+              postal_code: "",
+              country: "",
+            },
       };
-      if (pinTouched && !opts.geocode && lat != null && lon != null) {
+      if ((pinTouched || !opts.geocode) && lat != null && lon != null) {
         payload.latitude = lat;
         payload.longitude = lon;
       }
@@ -170,12 +331,13 @@ export function BusinessProfileCard({
       </div>
       <div className="flex flex-wrap gap-4">
         {toggle("Take bookings", booking, setBooking)}
-        {toggle("Sell products (product cards)", products, setProducts)}
+        {toggle("Sell products & catalogue", products, setProducts)}
         {toggle("Show location & map", location, setLocation)}
       </div>
       <label className="block">
         <span className="text-xs font-medium text-[#3D3833]">Website</span>
         <input
+          id="business-website-input"
           type="url"
           value={website}
           onChange={(e) => setWebsite(e.target.value)}
@@ -184,17 +346,100 @@ export function BusinessProfileCard({
         />
       </label>
       {location && (
-        <div className="space-y-2">
-          <label className="block">
-            <span className="text-xs font-medium text-[#3D3833]">Address</span>
-            <input
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              maxLength={300}
-              placeholder="Shop 4, MG Road, Pune 411001"
-              className={inputClass}
-            />
-          </label>
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-[#1F1C18]">Business address</span>
+            <button
+              type="button"
+              disabled={busy || geocoding || !hasAddressDetails}
+              onClick={() => void findOnMap()}
+              className="rounded-full border border-[#1B4332] bg-white px-3.5 py-1 text-xs font-semibold text-[#1B4332] hover:bg-[#E8F3EC] disabled:opacity-40"
+            >
+              {geocoding ? "Finding…" : "Find on map"}
+            </button>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block">
+              <span className="text-[11px] font-medium text-[#575049]">
+                Shop / Building / Floor (optional)
+              </span>
+              <input
+                value={addressParts.building_or_unit}
+                onChange={(e) => updateAddressField("building_or_unit", e.target.value)}
+                maxLength={100}
+                placeholder="Shop 4, Ground Floor"
+                className={inputClass}
+              />
+            </label>
+            <label className="block">
+              <span className="text-[11px] font-medium text-[#575049]">Street / Road / Area</span>
+              <input
+                value={addressParts.street}
+                onChange={(e) => updateAddressField("street", e.target.value)}
+                maxLength={120}
+                placeholder="MG Road"
+                className={inputClass}
+              />
+            </label>
+            <label className="block">
+              <span className="text-[11px] font-medium text-[#575049]">Landmark (optional)</span>
+              <input
+                value={addressParts.landmark}
+                onChange={(e) => updateAddressField("landmark", e.target.value)}
+                maxLength={100}
+                placeholder="Near Central Mall"
+                className={inputClass}
+              />
+            </label>
+            <label className="block">
+              <span className="text-[11px] font-medium text-[#575049]">City</span>
+              <input
+                value={addressParts.city}
+                onChange={(e) => updateAddressField("city", e.target.value)}
+                maxLength={80}
+                placeholder="Bengaluru"
+                className={inputClass}
+              />
+            </label>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <label className="block">
+              <span className="text-[11px] font-medium text-[#575049]">State / Province</span>
+              <input
+                value={addressParts.state}
+                onChange={(e) => updateAddressField("state", e.target.value)}
+                maxLength={80}
+                placeholder="Karnataka"
+                className={inputClass}
+              />
+            </label>
+            <label className="block">
+              <span className="text-[11px] font-medium text-[#575049]">PIN / Postal Code</span>
+              <input
+                value={addressParts.postal_code}
+                onChange={(e) => updateAddressField("postal_code", e.target.value)}
+                maxLength={20}
+                placeholder="560001"
+                className={inputClass}
+              />
+            </label>
+            <label className="block">
+              <span className="text-[11px] font-medium text-[#575049]">Country</span>
+              <input
+                value={addressParts.country}
+                onChange={(e) => updateAddressField("country", e.target.value)}
+                maxLength={60}
+                placeholder="India"
+                className={inputClass}
+              />
+            </label>
+          </div>
+          {hasAddressDetails && (
+            <p className="rounded-lg border border-[#E6DFD5] bg-white px-3 py-2 text-xs text-[#3D3833]">
+              <span className="font-medium text-[#6B645C]">Formatted address: </span>
+              <span>{formattedAddress}</span>
+            </p>
+          )}
           <LocationPicker
             latitude={lat}
             longitude={lon}
@@ -204,10 +449,26 @@ export function BusinessProfileCard({
               setPinTouched(true);
             }}
           />
-          <p className="text-[11px] text-[#6B645C]">
-            Saving a changed address finds the pin automatically. Click the map or drag the pin to
-            adjust, then use “Save pin”.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6B645C]">
+            <span>
+              Click &ldquo;Find on map&rdquo; or click/drag the pin directly, then save.
+            </span>
+            {lat != null && lon != null && (
+              <span className="flex items-center gap-2 font-mono text-[#1F1C18]">
+                <span>
+                  {lat.toFixed(5)}, {lon.toFixed(5)}
+                </span>
+                <a
+                  href={`https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=17/${lat}/${lon}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-sans font-semibold text-[#1B4332] underline underline-offset-2"
+                >
+                  Verify on OpenStreetMap ↗
+                </a>
+              </span>
+            )}
+          </div>
           <button
             type="button"
             disabled={busy || !pinTouched}
@@ -228,7 +489,13 @@ export function BusinessProfileCard({
           {busy ? "Saving..." : "Save profile"}
         </button>
         {msg && (
-          <span className={`text-xs ${msg.ok ? "text-[#1B4332]" : "text-[#C25934]"}`}>{msg.text}</span>
+          <span
+            role={msg.ok ? "status" : "alert"}
+            aria-live="polite"
+            className={`text-xs ${msg.ok ? "text-[#1B4332]" : "text-[#9A3412]"}`}
+          >
+            {msg.text}
+          </span>
         )}
       </div>
     </div>

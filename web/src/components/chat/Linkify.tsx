@@ -15,7 +15,7 @@ export function Linkify({ text, className }: { text: string; className?: string 
             href={href}
             target="_blank"
             rel="noopener noreferrer nofollow"
-            className="underline underline-offset-2 break-all"
+            className="underline underline-offset-2 break-words"
           >
             {part}
           </a>

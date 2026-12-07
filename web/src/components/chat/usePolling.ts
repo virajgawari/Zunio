@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react";
 
-/** Calls `fn` every `ms` while the tab is visible; refreshes once when it becomes visible again. */
+/** Calls `fn` every `ms` while the tab is visible; backs off up to 4x on error and resets when visible. */
 export function usePolling(fn: () => void | Promise<void>, ms: number, enabled = true) {
   const ref = useRef(fn);
   useEffect(() => {
@@ -10,14 +10,42 @@ export function usePolling(fn: () => void | Promise<void>, ms: number, enabled =
   });
   useEffect(() => {
     if (!enabled) return;
-    const tick = () => {
-      if (document.visibilityState === "visible") void ref.current();
+    let active = true;
+    let timerId: number | null = null;
+    let delay = ms;
+
+    const schedule = (nextMs: number) => {
+      if (!active) return;
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(run, nextMs);
     };
-    const id = window.setInterval(tick, ms);
-    document.addEventListener("visibilitychange", tick);
+
+    const run = async () => {
+      if (!active) return;
+      if (document.visibilityState === "visible") {
+        try {
+          await ref.current();
+          delay = ms;
+        } catch {
+          delay = Math.min(delay * 2, ms * 4);
+        }
+      }
+      schedule(delay);
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        delay = ms;
+        void run();
+      }
+    };
+
+    schedule(ms);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      window.clearInterval(id);
-      document.removeEventListener("visibilitychange", tick);
+      active = false;
+      if (timerId !== null) window.clearTimeout(timerId);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [ms, enabled]);
 }

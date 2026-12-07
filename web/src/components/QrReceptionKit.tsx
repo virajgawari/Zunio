@@ -57,6 +57,7 @@ export interface QrReceptionKitProps {
   businessCategory?: string;
   publicSlug: string;
   compact?: boolean;
+  embedded?: boolean;
 }
 
 export function QrReceptionKit({
@@ -64,9 +65,11 @@ export function QrReceptionKit({
   businessCategory,
   publicSlug,
   compact = false,
+  embedded = false,
 }: QrReceptionKitProps) {
-  const [origin, setOrigin] = useState("https://yourapp.com");
+  const [origin, setOrigin] = useState("");
   const [copiedKey, setCopiedKey] = useState<"bio" | "widget" | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     if (typeof window !== "undefined" && window.location.origin) {
@@ -74,8 +77,10 @@ export function QrReceptionKit({
     }
   }, []);
 
-  const bookingUrl = `${origin}/b/${encodeURIComponent(publicSlug)}`;
-  const widgetSnippet = `<script src="${origin}/widget.js" data-business="${publicSlug}" async></script>`;
+  const bookingUrl = origin
+    ? `${origin}/b/${encodeURIComponent(publicSlug)}`
+    : `/b/${encodeURIComponent(publicSlug)}`;
+  const widgetSnippet = `<script src="${origin || ""}/widget.js" data-business="${publicSlug}" async></script>`;
 
   const { viewBoxSize, pathD } = useMemo(() => {
     const matrix = encodeQrMatrix(bookingUrl);
@@ -85,22 +90,33 @@ export function QrReceptionKit({
   const qrSvgMarkup = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${viewBoxSize} ${viewBoxSize}" shape-rendering="crispEdges" role="img" aria-label="QR code for ${escapeHtml(businessName)}"><rect width="${viewBoxSize}" height="${viewBoxSize}" fill="#FFFFFF"/><path d="${pathD}" fill="#111827"/></svg>`;
 
   const handleCopy = async (key: "bio" | "widget", value: string) => {
+    setActionError(null);
     try {
       await navigator.clipboard.writeText(value);
       setCopiedKey(key);
       window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2200);
     } catch {
       // Fallback for restricted clipboard contexts
+      let ok = false;
       const textarea = document.createElement("textarea");
       textarea.value = value;
       textarea.style.position = "fixed";
       textarea.style.opacity = "0";
       document.body.appendChild(textarea);
       textarea.select();
-      document.execCommand("copy");
-      document.body.removeChild(textarea);
-      setCopiedKey(key);
-      window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2200);
+      try {
+        ok = document.execCommand("copy");
+      } catch {
+        ok = false;
+      } finally {
+        document.body.removeChild(textarea);
+      }
+      if (ok) {
+        setCopiedKey(key);
+        window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2200);
+      } else {
+        setActionError("Could not copy automatically. Select the text and copy it manually.");
+      }
     }
   };
 
@@ -117,8 +133,12 @@ export function QrReceptionKit({
   };
 
   const handlePrintStandee = () => {
+    setActionError(null);
     const printWin = window.open("", "_blank", "width=540,height=740");
-    if (!printWin) return;
+    if (!printWin) {
+      setActionError("Pop-up blocked by your browser. Allow pop-ups for this site to print the standee.");
+      return;
+    }
     const safeName = escapeHtml(businessName);
     const safeCategory = escapeHtml(formatCategoryLabel(businessCategory));
     const safeUrl = escapeHtml(bookingUrl);
@@ -194,8 +214,15 @@ export function QrReceptionKit({
   return (
     <section
       data-testid="qr-reception-kit"
-      className={`card-elevated rounded-3xl ${compact ? "p-5" : "p-6"}`}
+      className={embedded ? "" : `card-elevated rounded-3xl ${compact ? "p-5" : "p-6"}`}
     >
+      <span className="sr-only" aria-live="polite">
+        {copiedKey === "bio"
+          ? "Booking link copied"
+          : copiedKey === "widget"
+            ? "Widget snippet copied"
+            : ""}
+      </span>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <span className="inline-block rounded-full bg-[#E8F3EC] px-3 py-0.5 text-[11px] font-semibold text-[#1B4332]">
@@ -229,6 +256,15 @@ export function QrReceptionKit({
         </div>
       </div>
 
+      {actionError && (
+        <p
+          role="alert"
+          className="mt-3 rounded-xl border border-[#F5C2B4] bg-[#FDF2EE] px-3 py-2 text-xs text-[#9A3412]"
+        >
+          {actionError}
+        </p>
+      )}
+
       <div className="mt-5 grid gap-5 md:grid-cols-12">
         {/* Printable Counter Standee Card Preview */}
         <div
@@ -260,7 +296,7 @@ export function QrReceptionKit({
             </svg>
           </div>
 
-          <p className="mt-3 max-w-full truncate font-mono text-[10px] text-[#7A7268]">
+          <p className="mt-3 max-w-full truncate font-mono text-[10px] text-[#6B645C]">
             /b/{publicSlug}
           </p>
           <p className="mt-1 text-[10px] font-semibold text-[#1B4332]">
@@ -294,7 +330,7 @@ export function QrReceptionKit({
                 data-testid="qr-bio-link-input"
                 value={bookingUrl}
                 aria-label="Shareable booking link"
-                className="w-full rounded-xl border border-[#E2D9CE] bg-white px-3 py-1.5 font-mono text-xs text-[#1F1C18] focus:outline-none"
+                className="min-w-0 w-full rounded-xl border border-[#E2D9CE] bg-white px-3 py-1.5 font-mono text-xs text-[#1F1C18] focus:outline-none"
               />
               <button
                 type="button"
@@ -312,8 +348,8 @@ export function QrReceptionKit({
               1-Line Website Floating Chat Widget
             </span>
             <p className="mt-0.5 text-[11px] text-[#6B645C]">
-              Drop this single script tag before <code>&lt;/body&gt;</code> on WordPress, Wix,
-              Squarespace, or any HTML site.
+              Drop this single script tag into <code>&lt;head&gt;</code> or before{" "}
+              <code>&lt;/body&gt;</code> on WordPress, Wix, Squarespace, or any HTML site.
             </p>
             <div className="mt-2.5 flex items-center gap-2">
               <input
@@ -321,7 +357,7 @@ export function QrReceptionKit({
                 data-testid="qr-widget-snippet-input"
                 value={widgetSnippet}
                 aria-label="Website widget embed snippet"
-                className="w-full rounded-xl border border-[#E2D9CE] bg-white px-3 py-1.5 font-mono text-[11px] text-[#1F1C18] focus:outline-none"
+                className="min-w-0 w-full rounded-xl border border-[#E2D9CE] bg-white px-3 py-1.5 font-mono text-[11px] text-[#1F1C18] focus:outline-none"
               />
               <button
                 type="button"

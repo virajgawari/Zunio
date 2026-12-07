@@ -32,7 +32,7 @@ from app.services.business_profile import (
     apply_type_defaults,
     normalize_business_type,
 )
-from app.services.geocode import geocode_address
+from app.services.geocode import geocode_address, geocode_structured_address
 from app.services.gcal import DEFAULT_WORKING_HOURS, GOOGLE_TOKEN_URL, tenant_capacity
 from app.services.ingestion import (
     EmbedFn,
@@ -158,6 +158,48 @@ class TenantResponse(BaseModel):
     crawl_page_limit: int = 50
 
 
+class StructuredAddress(BaseModel):
+    building_or_unit: str = Field(default="", max_length=100)
+    street: str = Field(default="", max_length=120)
+    landmark: str = Field(default="", max_length=100)
+    city: str = Field(default="", max_length=80)
+    state: str = Field(default="", max_length=80)
+    postal_code: str = Field(default="", max_length=20)
+    country: str = Field(default="", max_length=60)
+
+    def format_address(self) -> str | None:
+        parts = [
+            " ".join(p.split())
+            for p in (
+                self.building_or_unit,
+                self.street,
+                self.landmark,
+                self.city,
+                self.state,
+                self.postal_code,
+                self.country,
+            )
+        ]
+        joined = ", ".join(p for p in parts if p)
+        if not joined:
+            return None
+        return joined[:300]
+
+    def has_any(self) -> bool:
+        return any(
+            p.strip()
+            for p in (
+                self.building_or_unit,
+                self.street,
+                self.landmark,
+                self.city,
+                self.state,
+                self.postal_code,
+                self.country,
+            )
+        )
+
+
 class ProfileUpdateRequest(BaseModel):
     business_name: str | None = Field(default=None, min_length=2, max_length=160)
     business_category: str | None = Field(default=None, min_length=1, max_length=64)
@@ -167,6 +209,7 @@ class ProfileUpdateRequest(BaseModel):
     location_enabled: bool | None = None
     website_url: str | None = Field(default=None, max_length=500)
     address: str | None = Field(default=None, max_length=300)
+    address_parts: StructuredAddress | None = None
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)
 
@@ -174,6 +217,18 @@ class ProfileUpdateRequest(BaseModel):
 class ProfileUpdateResponse(BaseModel):
     tenant: TenantResponse
     geocode_status: str  # ok | not_found | skipped | pin
+
+
+class GeocodePreviewRequest(BaseModel):
+    address: str | None = Field(default=None, max_length=300)
+    address_parts: StructuredAddress | None = None
+
+
+class GeocodePreviewResponse(BaseModel):
+    found: bool
+    latitude: float | None = None
+    longitude: float | None = None
+    formatted_address: str | None = None
 
 
 class ServiceIntakeRulesUpdateRequest(BaseModel):
@@ -502,27 +557,44 @@ async def update_tenant_profile(
         else:
             tenant.website_url = None
 
+    parts = payload.address_parts if "address_parts" in sent else None
+    has_address_input = "address" in sent or ("address_parts" in sent and parts is not None)
+    resolved_address = (
+        parts.format_address()
+        if parts is not None
+        else ((payload.address or "").strip() or None)
+    )
+
     geocode_status = "skipped"
     if "latitude" in sent and payload.latitude is not None:
         tenant.latitude = payload.latitude
         tenant.longitude = payload.longitude
         geocode_status = "pin"
-        if "address" in sent:
-            tenant.address = (payload.address or "").strip() or None
+        if has_address_input:
+            tenant.address = resolved_address
     elif "latitude" in sent:
         tenant.latitude = None
         tenant.longitude = None
-        if "address" in sent:
-            tenant.address = (payload.address or "").strip() or None
-    elif "address" in sent:
-        new_address = (payload.address or "").strip() or None
-        if new_address != tenant.address:
-            tenant.address = new_address
-            if new_address is None:
+        if has_address_input:
+            tenant.address = resolved_address
+    elif has_address_input:
+        if resolved_address != tenant.address:
+            tenant.address = resolved_address
+            if resolved_address is None:
                 tenant.latitude = None
                 tenant.longitude = None
             else:
-                point = await geocode_fn(new_address)
+                if parts is not None and geocode_fn is geocode_address:
+                    point = await geocode_structured_address(
+                        street=parts.street,
+                        city=parts.city,
+                        state=parts.state,
+                        postal_code=parts.postal_code,
+                        country=parts.country,
+                        fallback_query=resolved_address,
+                    )
+                else:
+                    point = await geocode_fn(resolved_address)
                 if point is not None:
                     tenant.latitude, tenant.longitude = point
                     geocode_status = "ok"
@@ -535,6 +607,48 @@ async def update_tenant_profile(
     await db.commit()
     await db.refresh(tenant)
     return ProfileUpdateResponse(tenant=serialize_tenant(tenant), geocode_status=geocode_status)
+
+
+@router.post("/tenants/{tenant_id}/geocode", response_model=GeocodePreviewResponse)
+async def preview_tenant_geocode(
+    tenant_id: uuid.UUID,
+    payload: GeocodePreviewRequest,
+    db: AsyncSession = Depends(get_db),
+    geocode_fn: GeocodeFn = Depends(get_geocode_fn),
+    _auth: AuthClaims | None = Depends(require_tenant_owner),
+) -> GeocodePreviewResponse:
+    """Resolve coordinates for a draft address without saving the tenant profile."""
+    await _get_tenant_or_404(db, tenant_id)
+    parts = payload.address_parts
+    if parts is not None and parts.has_any():
+        formatted = parts.format_address()
+        if formatted is None:
+            return GeocodePreviewResponse(found=False)
+        if geocode_fn is geocode_address:
+            point = await geocode_structured_address(
+                street=parts.street,
+                city=parts.city,
+                state=parts.state,
+                postal_code=parts.postal_code,
+                country=parts.country,
+                fallback_query=formatted,
+            )
+        else:
+            point = await geocode_fn(formatted)
+    else:
+        formatted = (payload.address or "").strip() or None
+        if formatted is None:
+            return GeocodePreviewResponse(found=False)
+        point = await geocode_fn(formatted)
+
+    if point is None:
+        return GeocodePreviewResponse(found=False, formatted_address=formatted)
+    return GeocodePreviewResponse(
+        found=True,
+        latitude=point[0],
+        longitude=point[1],
+        formatted_address=formatted,
+    )
 
 
 @router.get("/tenants/{tenant_id}", response_model=TenantResponse)

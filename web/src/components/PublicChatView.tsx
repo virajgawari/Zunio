@@ -131,6 +131,8 @@ export function PublicChatView({
         setLeadState(h.lead_state);
         setProposedSlots(h.proposed_slots);
         setAppointment(h.appointment);
+        setOwnerNotified(h.owner_notified);
+        setContactPhone(h.contact_phone);
       } catch {
         // transient; next tick retries
       }
@@ -211,8 +213,9 @@ export function PublicChatView({
   if (loading) {
     return (
       <div
-        className={`flex items-center justify-center bg-[#F9FAFB] text-sm text-[#6B7280] ${
-          embedded ? "h-screen" : "min-h-screen"
+        role="status"
+        className={`flex items-center justify-center bg-[#F6F3EE] text-sm text-[#6B645C] ${
+          embedded ? "h-dvh" : "min-h-dvh"
         }`}
       >
         Loading assistant…
@@ -223,15 +226,22 @@ export function PublicChatView({
   if (!business) {
     return (
       <div
-        className={`flex items-center justify-center bg-[#F9FAFB] p-6 ${
-          embedded ? "h-screen" : "min-h-screen"
+        className={`flex items-center justify-center bg-[#F6F3EE] p-6 ${
+          embedded ? "h-dvh" : "min-h-dvh"
         }`}
       >
-        <div className="w-full max-w-md rounded-xl border border-[#E5E7EB] bg-white p-6 text-center">
-          <p className="text-sm font-semibold text-[#111827]">Booking page unavailable</p>
-          <p className="mt-1.5 text-xs text-[#6B7280]">
+        <div className="w-full max-w-md rounded-2xl border border-[#E6DFD5] bg-white p-6 text-center shadow-2xs">
+          <h1 className="text-base font-semibold text-[#1F1C18]">Booking page unavailable</h1>
+          <p className="mt-1.5 text-xs text-[#6B645C]">
             {error ?? "We couldn’t find a business matching this link."}
           </p>
+          <button
+            type="button"
+            onClick={() => void bootstrap()}
+            className="mt-4 inline-flex min-h-10 items-center justify-center rounded-full bg-[#1B4332] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#143326]"
+          >
+            Retry
+          </button>
         </div>
       </div>
     );
@@ -241,8 +251,8 @@ export function PublicChatView({
     <div
       className={
         embedded
-          ? "flex h-screen flex-col bg-white"
-          : "fixed inset-0 z-50 flex flex-col items-center justify-center overflow-hidden bg-[#F6F3EE] px-3 py-4 sm:px-6 sm:py-8"
+          ? "flex h-dvh flex-col bg-white"
+          : "flex h-dvh flex-col items-center justify-center overflow-hidden bg-[#F6F3EE] px-3 py-4 sm:px-6 sm:py-8"
       }
     >
       <div
@@ -253,7 +263,7 @@ export function PublicChatView({
         }
       >
         {/* Header */}
-        <header className="flex items-center justify-between border-b border-[#EFEAE2] bg-white px-5 py-4">
+        <header className="flex items-center justify-between gap-2 border-b border-[#EFEAE2] bg-white px-4 py-3 sm:px-5 sm:py-4">
           <div className="flex min-w-0 items-center gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#1B4332] font-display text-xs font-semibold text-white">
               {initials(business.business_name)}
@@ -262,37 +272,40 @@ export function PublicChatView({
               <h1 className="font-display truncate text-base font-semibold text-[#1F1C18]">
                 {business.business_name}
               </h1>
-              <p className="flex items-center gap-1.5 text-xs text-[#6B645C]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#2D6A4F]" />
-                <span className="capitalize">{business.business_category}</span>
-                <span>·</span>
-                <span>{business.booking_enabled === false ? "Instant answers & prices" : "Instant prices & booking"}</span>
+              <p className="flex items-center gap-1.5 truncate text-xs text-[#6B645C]">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#2D6A4F]" />
+                <span className="truncate capitalize">
+                  {business.business_category} ·{" "}
+                  {business.booking_enabled === false ? "Instant answers & prices" : "Instant prices & booking"}
+                </span>
               </p>
             </div>
           </div>
 
-          {safeUrl(business.website_url) && (
-            <a
-              href={safeUrl(business.website_url)!}
-              target="_blank"
-              rel="noopener noreferrer nofollow"
-              className="mr-2 shrink-0 text-xs text-[#1B4332] underline underline-offset-2"
-            >
-              Website
-            </a>
-          )}
-          {embedded && (
-            <button
-              type="button"
-              onClick={handleCloseEmbed}
-              aria-label="Close chat"
-              className="rounded-md p-1.5 text-[#6B7280] transition-colors hover:bg-[#F3F4F6] hover:text-[#111827]"
-            >
-              <svg className="h-4 w-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8">
-                <path d="M5 5l10 10M15 5L5 15" strokeLinecap="round" />
-              </svg>
-            </button>
-          )}
+          <div className="flex shrink-0 items-center gap-1.5">
+            {safeUrl(business.website_url) && (
+              <a
+                href={safeUrl(business.website_url)!}
+                target="_blank"
+                rel="noopener noreferrer nofollow"
+                className="inline-flex min-h-9 items-center px-2 text-xs text-[#1B4332] underline underline-offset-2"
+              >
+                Website
+              </a>
+            )}
+            {embedded && (
+              <button
+                type="button"
+                onClick={handleCloseEmbed}
+                aria-label="Close chat"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-[#6B645C] transition-colors hover:bg-[#EFEAE2] hover:text-[#1F1C18]"
+              >
+                <svg className="h-4 w-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8">
+                  <path d="M5 5l10 10M15 5L5 15" strokeLinecap="round" />
+                </svg>
+              </button>
+            )}
+          </div>
         </header>
 
         {/* Confirmed Appointment Banner */}
@@ -302,10 +315,13 @@ export function PublicChatView({
               Appointment Confirmed — {appointment.service_name}
             </p>
             <p className="mt-0.5">
-              {formatSlotLabel({
-                start_iso: appointment.start_time,
-                end_iso: appointment.end_time,
-              })}
+              {formatSlotLabel(
+                {
+                  start_iso: appointment.start_time,
+                  end_iso: appointment.end_time,
+                },
+                business.timezone,
+              )}
               {appointment.quoted_price != null
                 ? ` · ${appointment.currency} ${appointment.quoted_price}`
                 : ""}
@@ -367,8 +383,8 @@ export function PublicChatView({
                   <Linkify text={msg.content} />
                   <AttachmentCards attachments={msg.attachments} />
                 </div>
-                <span className="mt-0.5 px-1 text-[10px] text-[var(--ink-secondary)]/70">
-                  {msg.id.startsWith("temp-") ? "Sending…" : formatClock(msg.created_at)}
+                <span className="mt-0.5 px-1 text-[10px] text-[#6B645C]">
+                  {msg.id.startsWith("temp-") ? "Sending…" : formatClock(msg.created_at, business.timezone)}
                   {!isCustomer && msg.sender === "ai" ? " · Assistant" : ""}
                 </span>
 
@@ -397,32 +413,35 @@ export function PublicChatView({
                         />
                         <path d="M5.7 8.1l1.5 1.5 3.1-3.2" strokeLinecap="round" strokeLinejoin="round" />
                       </svg>
-                      <span>Verified from Rate Card ({msg.cited_sources.length})</span>
+                      <span>Verified from price list ({msg.cited_sources.length})</span>
                       <span className="text-[10px] opacity-75">{citationsOpen ? "▲" : "▼"}</span>
                     </button>
 
                     {citationsOpen && (
                       <div
+                        ref={(el) => {
+                          if (el) el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                        }}
                         data-testid="verified-price-proof-drawer"
-                        className="mt-1.5 space-y-2 rounded-lg border border-[#D1FAE5] bg-white p-2.5 text-[11px] text-[#374151] shadow-2xs"
+                        className="mt-1.5 space-y-2 rounded-lg border border-[#D1FAE5] bg-white p-2.5 text-[11px] text-[#3D3832] shadow-2xs"
                       >
                         <p className="text-[10px] font-semibold uppercase tracking-wide text-[#059669]">
-                          Grounded Rate-Card Proof
+                          Price list source
                         </p>
                         {msg.cited_sources.map((src) => (
                           <div
                             key={src.chunk_id}
-                            className="rounded-md border border-[#F3F4F6] bg-[#F9FAFB] p-2"
+                            className="rounded-xl border border-[#EFEAE2] bg-[#FAF8F5] p-2"
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <p className="font-semibold text-[#111827]">{src.source_label}</p>
+                              <p className="font-semibold text-[#1F1C18]">{src.source_label}</p>
                               {src.source_type && (
-                                <span className="rounded bg-[#E5E7EB] px-1.5 py-0.5 font-mono text-[9px] uppercase text-[#4B5563]">
+                                <span className="rounded bg-[#EFEAE2] px-1.5 py-0.5 font-mono text-[9px] uppercase text-[#6B645C]">
                                   {src.source_type}
                                 </span>
                               )}
                             </div>
-                            <p className="mt-1 whitespace-pre-line text-[#4B5563]">{src.excerpt}</p>
+                            <p className="mt-1 whitespace-pre-line text-[#6B645C]">{src.excerpt}</p>
                           </div>
                         ))}
                       </div>
@@ -442,10 +461,14 @@ export function PublicChatView({
 
         {/* Clickable Proposed Slots */}
         {showSlots && (
-          <div className="border-t border-[#E5E7EB] bg-white px-4 py-2.5">
+          <div
+            className={`border-t border-[#E6DFD5] bg-white px-4 py-2.5 ${
+              embedded ? "max-h-[40%] overflow-y-auto" : ""
+            }`}
+          >
             {showContactForm && (
               <div data-testid="contact-form" className="mb-2.5 space-y-1.5">
-                <p className="text-[11px] font-medium text-[#6B7280]">
+                <p className="text-[11px] font-medium text-[#6B645C]">
                   Your name and mobile number, so {business.business_name} can reach you:
                 </p>
                 <div className="flex gap-1.5">
@@ -458,7 +481,7 @@ export function PublicChatView({
                     placeholder="Your name"
                     autoComplete="name"
                     maxLength={120}
-                    className="min-w-0 flex-1 rounded-lg border border-[#E2D9CE] bg-[#FCFBF9] px-2.5 py-1.5 text-xs text-[#1F1C18] focus:border-[#1B4332] focus:outline-none"
+                    className="min-w-0 flex-1 rounded-xl border border-[#E2D9CE] bg-[#FCFBF9] px-2.5 py-2 text-xs text-[#1F1C18] focus:border-[#1B4332] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1B4332]/30"
                   />
                   <input
                     type="tel"
@@ -471,7 +494,7 @@ export function PublicChatView({
                     inputMode="tel"
                     maxLength={32}
                     aria-invalid={phoneTyped && !phoneValid}
-                    className={`min-w-0 flex-1 rounded-lg border bg-[#FCFBF9] px-2.5 py-1.5 text-xs text-[#1F1C18] focus:outline-none ${
+                    className={`min-w-0 flex-1 rounded-xl border bg-[#FCFBF9] px-2.5 py-2 text-xs text-[#1F1C18] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1B4332]/30 ${
                       phoneTyped && !phoneValid
                         ? "border-[#FCA5A5] focus:border-[#B91C1C]"
                         : "border-[#E2D9CE] focus:border-[#1B4332]"
@@ -481,9 +504,12 @@ export function PublicChatView({
                 {phoneTyped && !phoneValid && (
                   <p className="text-[11px] text-[#B91C1C]">Enter a valid mobile number.</p>
                 )}
+                {!nameValid && phoneTyped && (
+                  <p className="text-[11px] text-[#B91C1C]">Enter your name to confirm a slot.</p>
+                )}
               </div>
             )}
-            <p className="mb-1.5 text-[11px] font-medium text-[#6B7280]">
+            <p className="mb-1.5 text-[11px] font-medium text-[#6B645C]">
               {contactReady ? "Tap a slot to confirm:" : "Add your name and mobile number to pick a slot."}
             </p>
             <div className="flex flex-wrap gap-1.5">
@@ -493,11 +519,13 @@ export function PublicChatView({
                   type="button"
                   disabled={sending || !contactReady}
                   onClick={() =>
-                    void handleSend(`Please book option ${idx + 1}: ${formatSlotLabel(slot)}`)
+                    void handleSend(
+                      `Please book option ${idx + 1}: ${formatSlotLabel(slot, business.timezone)}`,
+                    )
                   }
-                  className="rounded-lg border border-[#D1D5DB] bg-[#F9FAFB] px-2.5 py-1.5 text-xs font-medium text-[#111827] transition-colors hover:border-[#111827] hover:bg-[#111827] hover:text-white disabled:opacity-50"
+                  className="min-h-9 rounded-xl border border-[#E2D9CE] bg-[#FCFBF9] px-3 py-1.5 text-xs font-medium text-[#1F1C18] transition-colors hover:border-[#1B4332] hover:bg-[#1B4332] hover:text-white disabled:opacity-50"
                 >
-                  {formatSlotLabel(slot)}
+                  {formatSlotLabel(slot, business.timezone)}
                 </button>
               ))}
             </div>
@@ -523,7 +551,7 @@ export function PublicChatView({
 
         {/* Error Strip */}
         {error && (
-          <div className="border-t border-[#FECACA] bg-[#FEF2F2] px-4 py-2 text-xs text-[#B91C1C]">
+          <div role="alert" className="border-t border-[#F5C2B4] bg-[#FDF2EE] px-4 py-2 text-xs text-[#9A3412]">
             {error}
           </div>
         )}
@@ -539,11 +567,12 @@ export function PublicChatView({
           <div className="flex items-center gap-2">
             <input
               type="text"
+              aria-label="Message"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
               placeholder={business.booking_enabled === false ? "Ask a price, product, or timing…" : "Ask a price, timing, or book a slot…"}
               disabled={sending}
-              className="flex-1 rounded-full border border-[#E2D9CE] bg-[#FCFBF9] px-4 py-2.5 text-[13px] text-[#1F1C18] placeholder-[#9A9186] focus:border-[#1B4332] focus:bg-white focus:outline-none"
+              className="flex-1 rounded-full border border-[#E2D9CE] bg-[#FCFBF9] px-4 py-2.5 text-[13px] text-[#1F1C18] placeholder-[#6B645C] focus:border-[#1B4332] focus:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1B4332]/30"
             />
             <button
               type="submit"
@@ -553,8 +582,8 @@ export function PublicChatView({
               Send
             </button>
           </div>
-          <p className="mt-1.5 text-center text-[10px] text-[#9A9186]">
-            Powered by ZeroLeak · Verified Rate-Card Assistant
+          <p className="mt-1.5 text-center text-[10px] text-[#6B645C]">
+            Powered by ZeroLeak · Verified Price &amp; Booking Assistant
           </p>
         </form>
       </div>

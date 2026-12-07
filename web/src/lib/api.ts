@@ -83,6 +83,16 @@ export interface ChatAttachment {
   longitude?: number | null;
 }
 
+export interface StructuredAddress {
+  building_or_unit: string;
+  street: string;
+  landmark: string;
+  city: string;
+  state: string;
+  postal_code: string;
+  country: string;
+}
+
 export interface ProfileUpdatePayload {
   business_name?: string;
   business_category?: string;
@@ -92,8 +102,16 @@ export interface ProfileUpdatePayload {
   location_enabled?: boolean;
   website_url?: string | null;
   address?: string | null;
+  address_parts?: StructuredAddress | null;
   latitude?: number | null;
   longitude?: number | null;
+}
+
+export interface GeocodePreviewResponse {
+  found: boolean;
+  latitude: number | null;
+  longitude: number | null;
+  formatted_address: string | null;
 }
 
 export interface CrawlPage {
@@ -115,6 +133,8 @@ export interface CrawlJob {
   pages_found: number;
   pages_done: number;
   pages_failed: number;
+  pages_available: number;
+  pages_not_crawled: number;
   products_available: number;
   products_planned: number;
   error: string | null;
@@ -129,6 +149,7 @@ export interface CrawlStatus {
   next_tier_label: string | null;
   next_tier_page_limit: number | null;
   products_read: number;
+  products_enabled: boolean;
   job: CrawlJob | null;
   pages: CrawlPage[];
 }
@@ -659,10 +680,19 @@ export const api = {
       { method: "PATCH", body: JSON.stringify(payload) }
     ),
 
-  startCrawl: (tenantId: string, url: string) =>
+  geocodeAddress: (
+    tenantId: string,
+    payload: { address?: string; address_parts?: StructuredAddress }
+  ) =>
+    request<GeocodePreviewResponse>(`/api/onboarding/tenants/${tenantId}/geocode`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  startCrawl: (tenantId: string, url: string, permissionConfirmed: boolean) =>
     request<CrawlStatus>(`/api/onboarding/tenants/${tenantId}/website/crawl`, {
       method: "POST",
-      body: JSON.stringify({ url }),
+      body: JSON.stringify({ url, permission_confirmed: permissionConfirmed }),
     }),
 
   getCrawlStatus: (tenantId: string) =>

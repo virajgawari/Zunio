@@ -4,18 +4,24 @@ import { SITE } from "@/lib/site";
 export function TrustPage({
   title,
   intro,
+  maxWidthClass = "max-w-3xl",
+  showLastUpdated = true,
   children,
 }: {
   title: string;
   intro?: ReactNode;
+  maxWidthClass?: string;
+  showLastUpdated?: boolean;
   children: ReactNode;
 }) {
   return (
-    <main className="mx-auto max-w-3xl px-5 py-10 sm:px-8 sm:py-14">
+    <main className={`mx-auto ${maxWidthClass} px-5 py-10 sm:px-8 sm:py-14`}>
       <h1 className="font-display text-3xl font-semibold tracking-tight text-[#1F1C18]">{title}</h1>
-      <p className="mt-2 text-xs text-[#7A7268]">Last updated: {SITE.lastUpdated}</p>
+      {showLastUpdated && (
+        <p className="mt-2 text-xs text-[#6B645C]">Last updated: {SITE.lastUpdated}</p>
+      )}
       {intro && <div className="mt-4 text-sm leading-relaxed text-[#3D3832]">{intro}</div>}
-      <div className="trust-prose mt-8 space-y-8 text-sm leading-relaxed text-[#3D3832]">
+      <div className="mt-8 space-y-8 text-sm leading-relaxed text-[#3D3832]">
         {children}
       </div>
     </main>

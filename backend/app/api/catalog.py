@@ -18,6 +18,7 @@ from app.core.auth import AuthClaims, require_tenant_owner
 from app.core.db import get_db
 from app.core.models import CrawlJob, CrawlPage, Product
 from app.services.billing import crawl_page_limit_for, next_tier_info
+from app.services.business_profile import products_on
 from app.services.crawler import exclude_page, run_crawl_for_job, start_crawl, validate_root
 from app.services.ingestion import EmbedFn
 from app.services.product_extract import (
@@ -47,6 +48,7 @@ def get_crawl_runner() -> CrawlRunner:
 
 class CrawlStartRequest(BaseModel):
     url: str = Field(min_length=4, max_length=2048)
+    permission_confirmed: bool = False
 
 
 class CrawlPageItem(BaseModel):
@@ -68,6 +70,8 @@ class CrawlJobItem(BaseModel):
     pages_found: int
     pages_done: int
     pages_failed: int
+    pages_available: int = 0
+    pages_not_crawled: int = 0
     products_available: int = 0
     products_planned: int = 0
     error: str | None = None
@@ -82,6 +86,7 @@ class CrawlStatusResponse(BaseModel):
     next_tier_label: str | None = None
     next_tier_page_limit: int | None = None
     products_read: int = 0
+    products_enabled: bool = False
     job: CrawlJobItem | None = None
     pages: list[CrawlPageItem] = Field(default_factory=list)
 
@@ -143,6 +148,12 @@ def _product_item(p: Product) -> ProductItem:
 
 
 def _job_item(j: CrawlJob) -> CrawlJobItem:
+    total_available = max(j.pages_available, j.pages_found)
+    pages_not_crawled = (
+        max(0, total_available - j.pages_done)
+        if j.status == "done"
+        else max(0, total_available - j.pages_found)
+    )
     return CrawlJobItem(
         id=j.id,
         root_url=j.root_url,
@@ -151,6 +162,8 @@ def _job_item(j: CrawlJob) -> CrawlJobItem:
         pages_found=j.pages_found,
         pages_done=j.pages_done,
         pages_failed=j.pages_failed,
+        pages_available=j.pages_available,
+        pages_not_crawled=pages_not_crawled,
         products_available=j.products_available,
         products_planned=j.products_planned,
         error=j.error,
@@ -172,6 +185,11 @@ async def start_website_crawl(
     _auth: AuthClaims | None = Depends(require_tenant_owner),
 ) -> CrawlStatusResponse:
     tenant = await _get_tenant_or_404(db, tenant_id)
+    if not payload.permission_confirmed:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            detail="Please confirm that you own or have permission to crawl this website.",
+        )
     url = payload.url.strip()
     if "://" not in url:
         url = "https://" + url
@@ -195,7 +213,13 @@ async def start_website_crawl(
     tenant.website_url = root
     job = await start_crawl(db, tenant, root)
     background.add_task(runner, job.id)
-    return CrawlStatusResponse(page_limit=job.page_limit, job=_job_item(job), pages=[])
+    return CrawlStatusResponse(
+        page_limit=job.page_limit,
+        products_enabled=products_on(tenant),
+        **next_tier_info(tenant),
+        job=_job_item(job),
+        pages=[],
+    )
 
 
 @router.get("/tenants/{tenant_id}/website/crawl", response_model=CrawlStatusResponse)
@@ -244,6 +268,7 @@ async def get_website_crawl(
     return CrawlStatusResponse(
         page_limit=crawl_page_limit_for(tenant),
         products_read=products_read,
+        products_enabled=products_on(tenant),
         **next_tier_info(tenant),
         job=_job_item(job) if job else None,
         pages=[

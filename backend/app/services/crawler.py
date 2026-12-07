@@ -22,13 +22,14 @@ from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
 
 import httpx
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.db import get_session_factory
-from app.core.models import CrawlJob, CrawlPage, Product, Tenant
+from app.core.models import CrawlJob, CrawlPage, KnowledgeChunk, Product, Tenant
+from app.services.answer_cache import invalidate_tenant
 from app.services.billing import crawl_page_limit_for
 from app.services.business_profile import products_on
 from app.services.ingestion import (
@@ -45,6 +46,7 @@ logger = logging.getLogger(__name__)
 
 MAX_DEPTH = 3
 _SEEN_PRODUCTS: dict[uuid.UUID, set[str]] = {}
+_SEEN_PAGES: dict[uuid.UUID, set[str]] = {}
 BATCH_SIZE = 5
 STALE_CLAIM = timedelta(minutes=5)
 REQUEST_DELAY = 1.0
@@ -112,6 +114,7 @@ _INFO_KEYWORDS = (
 )
 MAX_INFO_PAGES = 4
 PRODUCTS_AVAILABLE_CAP = 5000
+PAGES_AVAILABLE_CAP = 5000
 
 
 def classify_url(url: str) -> str:
@@ -301,55 +304,53 @@ async def _room(db: AsyncSession, job: CrawlJob) -> int:
 
 
 async def start_crawl(db: AsyncSession, tenant: Tenant, root_url: str) -> CrawlJob:
-    """Cancel any running job, create a new one, queue the root and earlier pages. Commits."""
+    """Cancel any running job, clear previous crawl data, and queue the root page. Commits."""
     root = normalize_url(root_url)
     await db.execute(
         update(CrawlJob)
         .where(CrawlJob.tenant_id == tenant.id, CrawlJob.status == "running")
         .values(status="cancelled", finished_at=_utcnow())
     )
+    # Remove previously scanned pages and website-crawled data; manual rate cards/uploads/products stay.
+    await db.execute(delete(CrawlPage).where(CrawlPage.tenant_id == tenant.id))
+    await db.execute(
+        delete(KnowledgeChunk).where(
+            KnowledgeChunk.tenant_id == tenant.id,
+            KnowledgeChunk.source_type == "url",
+        )
+    )
+    await db.execute(
+        delete(Product).where(
+            Product.tenant_id == tenant.id,
+            Product.source == "crawl",
+        )
+    )
+
     limit = crawl_page_limit_for(tenant)
-    job = CrawlJob(tenant_id=tenant.id, root_url=root, status="running", page_limit=limit)
+    job = CrawlJob(
+        tenant_id=tenant.id,
+        root_url=root,
+        status="running",
+        page_limit=limit,
+        pages_found=1,
+        pages_available=1,
+    )
     db.add(job)
     await db.flush()
 
-    # Root is always (re)queued, even if it was excluded before.
-    stmt = pg_insert(CrawlPage).values(
-        tenant_id=tenant.id, job_id=job.id, url=root, depth=0, priority=1000, status="queued"
-    )
-    stmt = stmt.on_conflict_do_update(
-        constraint="uq_crawl_pages_tenant_url",
-        set_={"job_id": job.id, "status": "queued", "error": None, "claimed_at": None},
-    )
-    await db.execute(stmt)
-
-    # Re-crawl: earlier pages come back into the queue (excluded ones stay excluded).
-    older = (
-        select(CrawlPage.id)
-        .where(
-            CrawlPage.tenant_id == tenant.id,
-            CrawlPage.url != root,
-            CrawlPage.status != "excluded",
+    db.add(
+        CrawlPage(
+            tenant_id=tenant.id,
+            job_id=job.id,
+            url=root,
+            depth=0,
+            priority=1000,
+            status="queued",
         )
-        .order_by(CrawlPage.priority.desc(), CrawlPage.depth.asc())
-        .limit(max(0, limit - 1))
-    )
-    await db.execute(
-        update(CrawlPage)
-        .where(CrawlPage.id.in_(older))
-        .values(job_id=job.id, status="queued", error=None, claimed_at=None)
-        .execution_options(synchronize_session=False)
-    )
-    job.pages_found = int(
-        (
-            await db.execute(
-                select(func.count()).select_from(CrawlPage).where(CrawlPage.job_id == job.id)
-            )
-        ).scalar_one()
-        or 0
     )
     await db.commit()
     await db.refresh(job)
+    invalidate_tenant(tenant.id)
     return job
 
 
@@ -438,6 +439,17 @@ async def discover(db: AsyncSession, job: CrawlJob, ctx: _Ctx) -> int:
         items=[(u, 1, prio[classify_url(u)] + score_url(u) // 4) for u in top],
     )
     already = sum(1 for u in queued if classify_url(u) == "product")
+    seen_pages = _SEEN_PAGES.setdefault(job.id, set())
+    if len(_SEEN_PAGES) > 50:
+        _SEEN_PAGES.pop(next(iter(_SEEN_PAGES)))
+    for u in queued_set:
+        if len(seen_pages) < PAGES_AVAILABLE_CAP:
+            seen_pages.add(u)
+    for u in found:
+        if len(seen_pages) >= PAGES_AVAILABLE_CAP:
+            break
+        seen_pages.add(u)
+    job.pages_available = min(PAGES_AVAILABLE_CAP, max(job.pages_available, len(seen_pages)))
     job.products_available = min(PRODUCTS_AVAILABLE_CAP, available + already)
     job.products_planned = already + sum(1 for u in top if classify_url(u) == "product")
     job.sitemap_checked = True
@@ -552,17 +564,25 @@ async def _apply_results(
     seen = _SEEN_PRODUCTS.setdefault(job.id, set())
     if len(_SEEN_PRODUCTS) > 50:
         _SEEN_PRODUCTS.pop(next(iter(_SEEN_PRODUCTS)))
+    seen_pages = _SEEN_PAGES.setdefault(job.id, set())
+    if len(_SEEN_PAGES) > 50:
+        _SEEN_PAGES.pop(next(iter(_SEEN_PAGES)))
+    job_urls = list(
+        (await db.execute(select(CrawlPage.url).where(CrawlPage.job_id == job.id))).scalars()
+    )
+    for u in job_urls:
+        if len(seen_pages) < PAGES_AVAILABLE_CAP:
+            seen_pages.add(u)
     for u in new_items:
+        if len(seen_pages) < PAGES_AVAILABLE_CAP:
+            seen_pages.add(u)
         if classify_url(u) == "product" and len(seen) < PRODUCTS_AVAILABLE_CAP:
             seen.add(u)
-    product_pages = sum(
-        1
-        for u in (
-            await db.execute(select(CrawlPage.url).where(CrawlPage.job_id == job.id))
-        ).scalars()
-        if classify_url(u) == "product"
-    )
+    product_pages = sum(1 for u in job_urls if classify_url(u) == "product")
     seen_total = len(seen)
+    job.pages_available = min(
+        PAGES_AVAILABLE_CAP, max(job.pages_available, len(seen_pages), len(job_urls))
+    )
     job.products_available = min(
         PRODUCTS_AVAILABLE_CAP, max(job.products_available, seen_total, product_pages)
     )
@@ -612,6 +632,7 @@ async def _refresh_counts(db: AsyncSession, job: CrawlJob) -> None:
     ).all()
     counts = {s: int(c) for s, c in rows}
     job.pages_found = sum(c for s, c in counts.items() if s != "excluded")
+    job.pages_available = max(job.pages_available, job.pages_found)
     job.pages_done = counts.get("done", 0) + counts.get("skipped", 0)
     job.pages_failed = counts.get("failed", 0)
 

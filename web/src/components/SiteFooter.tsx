@@ -12,8 +12,8 @@ const LINKS = [
 
 export function SiteFooter() {
   const pathname = usePathname();
-  // The embeddable widget runs inside other websites' iframes: no footer there.
-  if (pathname.startsWith("/embed/")) return null;
+  // The embeddable widget and standalone booking view have no footer.
+  if (pathname.startsWith("/embed/") || pathname.startsWith("/b/")) return null;
 
   return (
     <footer className="border-t border-[#E6DFD5] bg-[#F6F3EE]">
@@ -21,9 +21,13 @@ export function SiteFooter() {
         <p>
           © {new Date().getFullYear()} {SITE.productName}
         </p>
-        <nav aria-label="Legal" className="flex flex-wrap gap-4">
+        <nav aria-label="Legal" className="flex flex-wrap gap-2">
           {LINKS.map((l) => (
-            <Link key={l.href} href={l.href} className="hover:text-[#1F1C18] hover:underline">
+            <Link
+              key={l.href}
+              href={l.href}
+              className="inline-flex min-h-10 items-center px-2 py-1 hover:text-[#1F1C18] hover:underline"
+            >
               {l.label}
             </Link>
           ))}
