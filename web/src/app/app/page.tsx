@@ -6,14 +6,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type PublicBusinessSummary, type PublicQueueResponse } from "@/lib/api";
 import { initials } from "@/components/chat/chatUtils";
 import {
-  CUSTOMER_APK_URL,
   isCustomerApp,
-  dismissAppPrompt,
   loadSavedBusinesses,
   shouldShowApkDownloadPrompt,
   upsertSavedBusiness,
   type SavedBusiness,
 } from "@/lib/mobileApp";
+import { OpenInAppBanner } from "@/components/OpenInAppBanner";
 
 type ActiveTokensMap = Record<string, NonNullable<PublicQueueResponse["my_token"]>>;
 
@@ -276,34 +275,13 @@ export default function CustomerAppInboxPage() {
 
       <main className="mx-auto max-w-2xl space-y-5 px-0 pt-4 sm:px-4">
         {!inApp && showDownloadBar && (
-          <div className="mx-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#D4E2D9] bg-white p-3.5 shadow-2xs sm:mx-0">
-            <div className="min-w-0 flex-1">
-              <p className="text-xs font-semibold text-[#1F1C18]">
-                Get the ZeroLeak Android App
-              </p>
-              <p className="text-[11px] text-[#6B645C]">
-                Keep all your business chats and live tokens in one place.
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <a
-                href={CUSTOMER_APK_URL}
-                download
-                className="rounded-full bg-[#1B4332] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#143326]"
-              >
-                Download APK
-              </a>
-              <button
-                type="button"
-                onClick={() => {
-                  dismissAppPrompt();
-                  setShowDownloadBar(false);
-                }}
-                className="rounded-full border border-[#E5DEC9] px-3 py-1.5 text-xs font-medium text-[#575049] hover:bg-[#FAF8F5]"
-              >
-                Browser
-              </button>
-            </div>
+          <div className="mx-4 sm:mx-0">
+            <OpenInAppBanner
+              variant="bar"
+              deepLinkPath="/app"
+              subtitle="Keep all your business chats and live tokens in one place."
+              onDismiss={() => setShowDownloadBar(false)}
+            />
           </div>
         )}
 

@@ -6,12 +6,11 @@ import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, type PublicQueueResponse } from "@/lib/api";
 import { usePolling } from "@/components/chat/usePolling";
 import {
-  CUSTOMER_APK_URL,
-  dismissAppPrompt,
-  isAppPromptDismissed,
   isCustomerApp,
+  shouldShowApkDownloadPrompt,
   upsertSavedBusiness,
 } from "@/lib/mobileApp";
+import { OpenInAppBanner } from "@/components/OpenInAppBanner";
 
 export default function PublicQueueTrackerPage() {
   const params = useParams<{ slug: string }>();
@@ -31,8 +30,30 @@ export default function PublicQueueTrackerPage() {
   useEffect(() => {
     const appMode = isCustomerApp();
     setInCustomerApp(appMode);
-    setShowAppPrompt(!appMode && !isAppPromptDismissed());
-  }, []);
+    setShowAppPrompt(shouldShowApkDownloadPrompt());
+
+    if (typeof window === "undefined") return;
+    try {
+      const urlParams = new URLSearchParams(window.location.search);
+      const handoffSession = urlParams.get("session")?.trim();
+      const handoffPhone = urlParams.get("phone")?.trim();
+      if (handoffSession) {
+        setSessionKey(handoffSession);
+      }
+      if (handoffPhone) {
+        if (slug) {
+          window.localStorage.setItem(`zl_queue_phone_${slug}`, handoffPhone);
+        }
+        setPhone(handoffPhone);
+        urlParams.delete("phone");
+        const qs = urlParams.toString();
+        const cleanUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`;
+        window.history.replaceState(null, "", cleanUrl);
+      }
+    } catch {
+      // Ignore URL/storage restrictions
+    }
+  }, [slug]);
 
   useEffect(() => {
     if (!slug || typeof window === "undefined") return;
@@ -45,12 +66,20 @@ export default function PublicQueueTrackerPage() {
       if (!slug) return;
       if (!opts?.silent) setLoading(true);
       try {
+        let handoffPhone: string | undefined;
+        let handoffSession: string | undefined;
+        if (typeof window !== "undefined") {
+          const urlParams = new URLSearchParams(window.location.search);
+          handoffPhone = urlParams.get("phone")?.trim() || undefined;
+          handoffSession = urlParams.get("session")?.trim() || undefined;
+        }
         const savedPhone =
-          typeof window !== "undefined"
+          handoffPhone ||
+          (typeof window !== "undefined"
             ? window.localStorage.getItem(`zl_queue_phone_${slug}`) || undefined
-            : undefined;
+            : undefined);
         const res = await api.getPublicQueue(slug, {
-          session_key: sessionKey || undefined,
+          session_key: sessionKey || handoffSession || undefined,
           phone: savedPhone,
         });
         setData(res);
@@ -131,27 +160,16 @@ export default function PublicQueueTrackerPage() {
   return (
     <div className="mx-auto max-w-md px-4 py-8">
       {!inCustomerApp && showAppPrompt && (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#D4E2D9] bg-[#F4F8F5] px-3.5 py-2.5 text-xs">
-          <span className="font-medium text-[#1B4332]">Get the ZeroLeak App</span>
-          <div className="flex items-center gap-1.5">
-            <a
-              href={CUSTOMER_APK_URL}
-              download
-              className="rounded-full bg-[#1B4332] px-3 py-1 font-semibold text-white hover:bg-[#143326]"
-            >
-              Download APK
-            </a>
-            <button
-              type="button"
-              onClick={() => {
-                dismissAppPrompt();
-                setShowAppPrompt(false);
-              }}
-              className="rounded-full border border-[#D4E2D9] bg-white px-2.5 py-1 text-[#575049]"
-            >
-              Browser
-            </button>
-          </div>
+        <div className="mb-4">
+          <OpenInAppBanner
+            variant="bar"
+            deepLinkPath={`/q/${encodeURIComponent(slug)}`}
+            deepLinkParams={{
+              session: sessionKey || data.session_key || undefined,
+              phone: phone.trim() || undefined,
+            }}
+            onDismiss={() => setShowAppPrompt(false)}
+          />
         </div>
       )}
 

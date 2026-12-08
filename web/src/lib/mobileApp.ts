@@ -6,6 +6,8 @@ export const CUSTOMER_APK_URL =
 export const RECEPTION_APK_URL =
   process.env.NEXT_PUBLIC_RECEPTION_APK_URL || "/downloads/zeroleak-reception.apk";
 
+export const CUSTOMER_APP_PACKAGE = "com.zeroleak.customer";
+
 const APP_MODE_KEY = "zl_app_mode";
 const SAVED_BUSINESSES_KEY = "zeroleak_saved_businesses_v1";
 const APP_PROMPT_DISMISSED_KEY = "zl_app_prompt_dismissed";
@@ -61,6 +63,40 @@ export function isIOS(): boolean {
     /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
     (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
   );
+}
+
+export function isAndroid(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Android/i.test(navigator.userAgent);
+}
+
+export function buildCustomerAppDeepLink(
+  path: string,
+  params?: Record<string, string | null | undefined>,
+  fallbackUrl?: string
+): string {
+  const cleanPath = path.replace(/^\/+/, "");
+  const search = new URLSearchParams();
+  if (params) {
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== null && value !== undefined && value !== "") {
+        search.set(key, value);
+      }
+    }
+  }
+  const qs = search.toString();
+  const target = `${cleanPath}${qs ? `?${qs}` : ""}`;
+
+  if (isAndroid()) {
+    const fallback =
+      fallbackUrl ||
+      (typeof window !== "undefined"
+        ? new URL(CUSTOMER_APK_URL, window.location.origin).toString()
+        : CUSTOMER_APK_URL);
+    return `intent://${target}#Intent;scheme=zeroleak;package=${CUSTOMER_APP_PACKAGE};S.browser_fallback_url=${encodeURIComponent(fallback)};end`;
+  }
+
+  return `zeroleak://${target}`;
 }
 
 export function isStandalonePwa(): boolean {

@@ -20,12 +20,11 @@ import { formatClock, formatSlotLabel, initials } from "@/components/chat/chatUt
 import { TypingIndicator } from "@/components/chat/TypingIndicator";
 import { usePolling } from "@/components/chat/usePolling";
 import {
-  CUSTOMER_APK_URL,
-  dismissAppPrompt,
   isCustomerApp,
   shouldShowApkDownloadPrompt,
   upsertSavedBusiness,
 } from "@/lib/mobileApp";
+import { OpenInAppBanner } from "@/components/OpenInAppBanner";
 
 function starterPrompts(b: {
   booking_enabled?: boolean;
@@ -149,14 +148,30 @@ export function PublicChatView({
       setBusiness(profile);
 
       const storageKey = `zeroleak_visitor_token_${slug}`;
-      let savedToken: string | undefined;
+      let handoffVt: string | undefined;
       try {
-        savedToken =
-          window.localStorage.getItem(storageKey) ??
-          window.sessionStorage.getItem(storageKey) ??
-          undefined;
+        const urlParams = new URLSearchParams(window.location.search);
+        handoffVt = urlParams.get("vt")?.trim() || undefined;
+        if (handoffVt) {
+          urlParams.delete("vt");
+          const qs = urlParams.toString();
+          const cleanUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`;
+          window.history.replaceState(null, "", cleanUrl);
+        }
       } catch {
-        // Ignore storage restrictions inside sandboxed iframes
+        // Ignore URL/history errors in restricted contexts
+      }
+
+      let savedToken: string | undefined = handoffVt;
+      if (!savedToken) {
+        try {
+          savedToken =
+            window.localStorage.getItem(storageKey) ??
+            window.sessionStorage.getItem(storageKey) ??
+            undefined;
+        } catch {
+          // Ignore storage restrictions inside sandboxed iframes
+        }
       }
 
       const session = await api.createPublicVisitorSession(slug, savedToken);
@@ -530,35 +545,14 @@ export function PublicChatView({
           </div>
 
           {!embedded && !inCustomerApp && showAppPrompt && (
-            <div
-              data-testid="qr-app-download-prompt"
-              className="mt-5 rounded-2xl border border-[#D4E2D9] bg-[#F4F8F5] p-4"
-            >
-              <p className="text-xs font-semibold text-[#1B4332]">
-                Want faster access next time?
-              </p>
-              <p className="mt-0.5 text-[11px] text-[#4E4842]">
-                Install the ZeroLeak Customer App to keep all your business chats and live tokens in one inbox.
-              </p>
-              <div className="mt-3 flex flex-wrap gap-2">
-                <a
-                  href={CUSTOMER_APK_URL}
-                  download
-                  className="inline-flex min-h-9 flex-1 items-center justify-center rounded-xl bg-[#1B4332] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#143326]"
-                >
-                  Download App (.apk)
-                </a>
-                <button
-                  type="button"
-                  onClick={() => {
-                    dismissAppPrompt();
-                    setShowAppPrompt(false);
-                  }}
-                  className="inline-flex min-h-9 flex-1 items-center justify-center rounded-xl border border-[#D4E2D9] bg-white px-3 py-1.5 text-xs font-medium text-[#1F1C18] transition-colors hover:bg-[#FAF9F6]"
-                >
-                  Continue in Browser
-                </button>
-              </div>
+            <div className="mt-5">
+              <OpenInAppBanner
+                variant="card"
+                testId="qr-app-download-prompt"
+                deepLinkPath={`/b/${encodeURIComponent(slug)}`}
+                deepLinkParams={visitorToken ? { vt: visitorToken } : undefined}
+                onDismiss={() => setShowAppPrompt(false)}
+              />
             </div>
           )}
 
@@ -649,6 +643,19 @@ export function PublicChatView({
           </div>
         </div>
       </header>
+
+      {!embedded && !inCustomerApp && showAppPrompt && (
+        <div className="shrink-0 border-b border-[#D4E2D9] bg-[#F4F8F5] px-3 py-2">
+          <div className="mx-auto max-w-2xl">
+            <OpenInAppBanner
+              variant="bar"
+              deepLinkPath={`/b/${encodeURIComponent(slug)}`}
+              deepLinkParams={{ mode: "chat", vt: visitorToken || undefined }}
+              onDismiss={() => setShowAppPrompt(false)}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Live Token / Appointment / Escalation Status Strip */}
       {queueToken && (
