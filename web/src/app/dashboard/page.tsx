@@ -11,6 +11,7 @@ import { UpgradeBanner } from "@/components/UpgradeBanner";
 import { QrReceptionKit } from "@/components/QrReceptionKit";
 import { AppointmentsPanel } from "@/components/AppointmentsPanel";
 import { TeamManagementPanel } from "@/components/TeamManagementPanel";
+import { ConnectedWebsitesPanel } from "@/components/ConnectedWebsitesPanel";
 import { PageFadeIn, SpringCard } from "@/components/ui/MotionPrimitives";
 import {
   api,
@@ -144,7 +145,7 @@ function DashboardContent() {
   const [openCitationMsgId, setOpenCitationMsgId] = useState<string | null>(null);
   const [showQrKit, setShowQrKit] = useState(false);
   const [showRoiDetails, setShowRoiDetails] = useState(false);
-  const [activeTab, setActiveTab] = useState<"inbox" | "appointments" | "queue" | "team">("inbox");
+  const [activeTab, setActiveTab] = useState<"inbox" | "appointments" | "queue" | "team" | "websites">("inbox");
   const [queueSnap, setQueueSnap] = useState<QueueSnapshotResponse | null>(null);
   const [queueLoading, setQueueLoading] = useState(false);
   const [mobileShowThread, setMobileShowThread] = useState(false);
@@ -412,10 +413,10 @@ function DashboardContent() {
     <main className="mx-auto max-w-6xl px-6 py-8 sm:px-8">
       <PageFadeIn>
       {/* Warm Header Strip */}
-      <div className="flex flex-wrap items-end justify-between gap-4 pb-6">
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-[#E6DFD5]/80 pb-5">
         <div>
           <div className="flex flex-wrap items-center gap-3">
-            <h1 className="font-display text-2xl font-semibold tracking-tight text-[#1F1C18]">
+            <h1 className="font-display text-2xl font-semibold tracking-tight text-[#1F1C18] sm:text-[26px]">
               {tenants.length > 1
                 ? "Customer Inbox"
                 : (overview?.tenant.business_name ?? "Customer Inbox")}
@@ -425,7 +426,7 @@ function DashboardContent() {
                 aria-label="Switch business"
                 value={selectedTenantId}
                 onChange={(e) => setSelectedTenantId(e.target.value)}
-                className="rounded-full border border-[#E2D9CE] bg-white px-3 py-1 text-xs font-medium text-[#3D3832] focus:border-[#1B4332] focus:outline-none"
+                className="min-h-9 rounded-full border border-[#E2D9CE] bg-white px-3.5 py-1 text-xs font-medium text-[#3D3832] shadow-2xs transition-colors focus:border-[#1B4332] focus:outline-none"
               >
                 {tenants.map((t) => (
                   <option key={t.id} value={t.id}>
@@ -435,7 +436,7 @@ function DashboardContent() {
               </select>
             )}
           </div>
-          <p className="mt-1 text-xs text-[#6B645C]">
+          <p className="mt-1.5 text-xs text-[#6B645C]">
             {overview?.tenant.automation_mode === "draft"
               ? "Draft Mode: Your AI prepares replies here for you to review and approve before sending."
               : "Auto-Pilot ON: Your AI replies automatically using only your saved price list."}
@@ -444,13 +445,13 @@ function DashboardContent() {
 
         {overview && (
           <div className="flex flex-wrap items-center gap-2.5">
-            <div className="inline-flex rounded-full border border-[#E2D9CE] bg-[#EFEAE2] p-0.5">
+            <div className="inline-flex rounded-full border border-[#E2D9CE] bg-[#EFEAE2] p-0.5 shadow-2xs">
               <button
                 type="button"
                 disabled={toggling}
                 aria-pressed={overview.tenant.automation_mode === "draft"}
                 onClick={() => handleToggleMode("draft")}
-                className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-all ${
+                className={`min-h-8 rounded-full px-3.5 py-1.5 text-xs font-medium transition-all ${
                   overview.tenant.automation_mode === "draft"
                     ? "bg-white text-[#1F1C18] shadow-2xs"
                     : "text-[#6B645C] hover:text-[#1F1C18]"
@@ -463,12 +464,15 @@ function DashboardContent() {
                 disabled={toggling}
                 aria-pressed={overview.tenant.automation_mode === "autopilot"}
                 onClick={() => handleToggleMode("autopilot")}
-                className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-all ${
+                className={`inline-flex min-h-8 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-all ${
                   overview.tenant.automation_mode === "autopilot"
                     ? "bg-[#1B4332] text-white shadow-2xs"
                     : "text-[#6B645C] hover:text-[#1F1C18]"
                 }`}
               >
+                {overview.tenant.automation_mode === "autopilot" && (
+                  <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-[#74C69D]" />
+                )}
                 Auto-Pilot
               </button>
             </div>
@@ -478,10 +482,10 @@ function DashboardContent() {
                 type="button"
                 data-testid="toggle-qr-kit-btn"
                 onClick={() => setShowQrKit((prev) => !prev)}
-                className={`rounded-full px-4 py-1.5 text-xs font-semibold transition-colors ${
+                className={`inline-flex min-h-9 items-center rounded-full px-4 py-1.5 text-xs font-semibold transition-all active:scale-[0.98] ${
                   showQrKit
-                    ? "bg-[#1F1C18] text-white"
-                    : "bg-[#E8F3EC] text-[#1B4332] hover:bg-[#D8ECDF]"
+                    ? "bg-[#1F1C18] text-white shadow-xs"
+                    : "bg-[#E8F3EC] text-[#1B4332] ring-1 ring-inset ring-[#CBE4D4] hover:bg-[#D8ECDF]"
                 }`}
               >
                 {showQrKit ? "Hide QR & Link" : "Share Link & QR"}
@@ -489,7 +493,7 @@ function DashboardContent() {
             )}
             <Link
               href="/desk"
-              className="rounded-full bg-[#1B4332] px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#143326]"
+              className="inline-flex min-h-9 items-center rounded-full bg-[#1B4332] px-4 py-1.5 text-xs font-semibold text-white shadow-xs transition-all hover:bg-[#143326] active:scale-[0.98]"
             >
               Reception Desk ↗
             </Link>
@@ -680,11 +684,11 @@ function DashboardContent() {
             </div>
           )}
 
-          {/* Inbox | Appointments | Live Queue | Team tabs */}
-          <div role="tablist" aria-label="Dashboard view" className="mt-6 inline-flex flex-wrap rounded-full bg-[#F3EEE6] p-1">
+          {/* Inbox | Appointments | Live Queue | Team | Websites tabs */}
+          <div role="tablist" aria-label="Dashboard view" className="mt-6 inline-flex flex-wrap gap-1 rounded-2xl border border-[#E6DFD5] bg-[#EFEAE2]/85 p-1">
             {(overview.tenant.booking_enabled !== false
-              ? (["inbox", "appointments", "queue", "team"] as const)
-              : (["inbox", "team"] as const)
+              ? (["inbox", "appointments", "queue", "team", "websites"] as const)
+              : (["inbox", "team", "websites"] as const)
             ).map((tab) => (
               <button
                 key={tab}
@@ -694,9 +698,9 @@ function DashboardContent() {
                 aria-selected={activeTab === tab}
                 aria-controls={`panel-${tab}`}
                 onClick={() => setActiveTab(tab)}
-                className={`rounded-full px-4 py-1.5 text-xs font-semibold transition-all ${
+                className={`min-h-9 rounded-xl px-4 py-1.5 text-xs font-semibold transition-all ${
                   activeTab === tab
-                    ? "bg-white text-[#1F1C18] shadow-2xs"
+                    ? "bg-white text-[#1F1C18] shadow-[0_1px_2px_rgba(31,28,24,0.08)]"
                     : "text-[#6B645C] hover:text-[#1F1C18]"
                 }`}
               >
@@ -706,7 +710,9 @@ function DashboardContent() {
                     ? "Appointments"
                     : tab === "queue"
                       ? "Live Queue"
-                      : "Team"}
+                      : tab === "team"
+                        ? "Team"
+                        : "Websites"}
               </button>
             ))}
           </div>
@@ -716,6 +722,8 @@ function DashboardContent() {
             <AppointmentsPanel tenantId={selectedTenantId} />
           ) : activeTab === "team" ? (
             <TeamManagementPanel tenantId={selectedTenantId} />
+          ) : activeTab === "websites" ? (
+            <ConnectedWebsitesPanel tenantId={selectedTenantId} />
           ) : activeTab === "queue" && overview.tenant.booking_enabled !== false ? (
             <div className="mt-5 rounded-3xl border border-[#E6DFD5] bg-white p-5 shadow-2xs sm:p-6">
               <div className="flex flex-wrap items-center justify-between gap-2">

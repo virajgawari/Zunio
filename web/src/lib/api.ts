@@ -1338,4 +1338,78 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+
+  authorizeOAuth: (payload: {
+    redirect_uri: string;
+    code_challenge: string;
+    code_challenge_method?: "S256";
+    site_name?: string;
+    state?: string;
+  }) =>
+    request<{
+      code: string;
+      redirect_to: string;
+      state: string | null;
+      origin: string;
+      site_name: string;
+      business_name: string;
+      public_slug: string;
+    }>("/api/oauth/authorize", {
+      method: "POST",
+      body: JSON.stringify({ code_challenge_method: "S256", ...payload }),
+    }),
+
+  listWebsiteConnections: (tenantId: string) =>
+    request<{
+      connections: Array<{
+        id: string;
+        site_name: string;
+        origin: string;
+        publishable_key_prefix: string;
+        is_active: boolean;
+        last_used_at: string | null;
+        revoked_at: string | null;
+        created_at: string;
+      }>;
+    }>(`/api/dashboard/${tenantId}/websites`),
+
+  createWebsiteConnection: (
+    tenantId: string,
+    payload: { site_name: string; origin: string }
+  ) =>
+    request<{
+      connection: {
+        id: string;
+        site_name: string;
+        origin: string;
+        publishable_key_prefix: string;
+        is_active: boolean;
+        last_used_at: string | null;
+        revoked_at: string | null;
+        created_at: string;
+      };
+      publishable_key: string;
+    }>(`/api/dashboard/${tenantId}/websites`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  revokeWebsiteConnection: (tenantId: string, connectionId: string) =>
+    request<{
+      id: string;
+      site_name: string;
+      origin: string;
+      publishable_key_prefix: string;
+      is_active: boolean;
+      last_used_at: string | null;
+      revoked_at: string | null;
+      created_at: string;
+    }>(`/api/dashboard/${tenantId}/websites/${connectionId}`, {
+      method: "DELETE",
+    }),
+
+  validateReturnUrl: (slug: string, url: string) =>
+    request<{ allowed: boolean; url: string | null; site_name: string | null }>(
+      `/api/public/${encodeURIComponent(slug)}/validate-return?url=${encodeURIComponent(url)}`
+    ),
 };

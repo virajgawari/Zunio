@@ -80,9 +80,9 @@ export function Stat({
 }) {
   const color = tone === "bad" ? "text-[#B91C1C]" : tone === "good" ? "text-[#059669]" : "text-[#1F1C18]";
   return (
-    <div className="rounded-xl border border-[#E6DFD5] bg-white px-4 py-3.5 shadow-2xs">
-      <dt className="text-xs font-medium text-[#6B645C]">{label}</dt>
-      <dd className={`mt-1 ${compact ? "text-base leading-snug" : "text-2xl tabular"} font-semibold ${color}`}>{value}</dd>
+    <div className="card-elevated rounded-2xl px-4 py-4">
+      <dt className="text-[11px] font-medium text-[#6B645C]">{label}</dt>
+      <dd className={`font-display mt-1 ${compact ? "text-base leading-snug" : "text-2xl tabular"} font-semibold ${color}`}>{value}</dd>
       {sub ? <dd className="mt-0.5 text-[11px] text-[#6B645C]">{sub}</dd> : null}
     </div>
   );

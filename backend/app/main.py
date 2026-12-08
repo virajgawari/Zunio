@@ -20,8 +20,11 @@ from app.api.auth import public_session_router
 from app.api.auth import router as auth_router
 from app.api.catalog import router as catalog_router
 from app.api.chat import router as chat_router
+from app.api.connect import oauth_router, websites_router
 from app.api.cron import router as cron_router
 from app.api.dashboard import router as dashboard_router
+from app.api.external_booking import public_return_router
+from app.api.external_booking import router as external_booking_router
 from app.api.onboarding import router as onboarding_router
 from app.api.public_chat import router as public_chat_router
 from app.api.queue import desk_router, public_queue_router
@@ -137,6 +140,65 @@ class SecurityAndBodyLimitMiddleware:
         await self.app(scope, receive, send_with_headers)
 
 
+class ExternalApiCorsMiddleware:
+    """Allow cross-origin browser calls on `/api/v1/` and `/api/oauth/token` using header keys."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    @staticmethod
+    def _is_external_path(path: str) -> bool:
+        return path.startswith("/api/v1/") or path == "/api/oauth/token"
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        if not self._is_external_path(path):
+            await self.app(scope, receive, send)
+            return
+
+        origin: str | None = None
+        for name, val in scope.get("headers", []):
+            if name == b"origin":
+                origin = val.decode("latin-1").strip()
+                break
+
+        cors_headers: list[tuple[bytes, bytes]] = []
+        if origin:
+            cors_headers = [
+                (b"access-control-allow-origin", origin.encode("latin-1")),
+                (b"access-control-allow-methods", b"GET, POST, OPTIONS"),
+                (
+                    b"access-control-allow-headers",
+                    b"Content-Type, X-ZeroLeak-Key, Authorization",
+                ),
+                (b"vary", b"Origin"),
+            ]
+
+        if scope.get("method", "").upper() == "OPTIONS":
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 204,
+                    "headers": cors_headers,
+                }
+            )
+            await send({"type": "http.response.body", "body": b""})
+            return
+
+        async def send_with_cors(message: Message) -> None:
+            if message["type"] == "http.response.start" and cors_headers:
+                headers = MutableHeaders(scope=message)
+                for k, v in cors_headers:
+                    headers[k.decode("latin-1")] = v.decode("latin-1")
+            await send(message)
+
+        await self.app(scope, receive, send_with_cors)
+
+
 def create_app(settings_override: Settings | None = None) -> FastAPI:
     settings = settings_override or get_settings()
     is_prod = settings.app_env.strip().lower() == "production"
@@ -174,16 +236,21 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Visitor-Token", "X-Admin-Secret", "X-Cron-Secret"],
     )
+    app.add_middleware(ExternalApiCorsMiddleware)
 
     app.include_router(auth_router)
+    app.include_router(oauth_router)
     app.include_router(public_session_router)
     app.include_router(public_chat_router)
+    app.include_router(public_return_router)
+    app.include_router(external_booking_router)
     app.include_router(whatsapp_webhook_router)
     app.include_router(chat_router)
     app.include_router(cron_router)
     app.include_router(onboarding_router)
     app.include_router(catalog_router)
     app.include_router(dashboard_router)
+    app.include_router(websites_router)
     app.include_router(appointments_router)
     app.include_router(desk_router)
     app.include_router(public_queue_router)

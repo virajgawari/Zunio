@@ -506,3 +506,48 @@ CREATE TABLE IF NOT EXISTS staff_users (
 
 CREATE INDEX IF NOT EXISTS idx_staff_users_tenant_role
     ON staff_users (tenant_id, role);
+
+-- -----------------------------------------------------------------------------
+-- 10. External Website Connections (OAuth 2.1 + PKCE & Booking Widget)
+-- -----------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS website_connections (
+    id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id               UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    site_name               TEXT NOT NULL,
+    origin                  TEXT NOT NULL,
+    publishable_key_prefix  TEXT NOT NULL,
+    publishable_key_hash    TEXT NOT NULL UNIQUE,
+    is_active               BOOLEAN NOT NULL DEFAULT TRUE,
+    last_used_at            TIMESTAMPTZ,
+    revoked_at              TIMESTAMPTZ,
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_website_connections_tenant_active
+    ON website_connections (tenant_id, is_active);
+
+CREATE INDEX IF NOT EXISTS idx_website_connections_tenant_origin
+    ON website_connections (tenant_id, origin);
+
+CREATE TABLE IF NOT EXISTS oauth_auth_codes (
+    code_hash       TEXT PRIMARY KEY,
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    site_name       TEXT NOT NULL,
+    origin          TEXT NOT NULL,
+    redirect_uri    TEXT NOT NULL,
+    code_challenge  TEXT NOT NULL,
+    expires_at      TIMESTAMPTZ NOT NULL,
+    used_at         TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_oauth_auth_codes_tenant_exp
+    ON oauth_auth_codes (tenant_id, expires_at);
+
+ALTER TABLE appointments
+    ADD COLUMN IF NOT EXISTS website_connection_id UUID REFERENCES website_connections(id) ON DELETE SET NULL;
+
+ALTER TABLE queue_tokens
+    ADD COLUMN IF NOT EXISTS website_connection_id UUID REFERENCES website_connections(id) ON DELETE SET NULL;

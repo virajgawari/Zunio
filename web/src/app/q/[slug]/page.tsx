@@ -26,6 +26,10 @@ export default function PublicQueueTrackerPage() {
   const [error, setError] = useState<string | null>(null);
   const [inCustomerApp, setInCustomerApp] = useState(false);
   const [showAppPrompt, setShowAppPrompt] = useState(false);
+  const [verifiedReturn, setVerifiedReturn] = useState<{
+    url: string;
+    siteName: string | null;
+  } | null>(null);
 
   useEffect(() => {
     const appMode = isCustomerApp();
@@ -37,6 +41,19 @@ export default function PublicQueueTrackerPage() {
       const urlParams = new URLSearchParams(window.location.search);
       const handoffSession = urlParams.get("session")?.trim();
       const handoffPhone = urlParams.get("phone")?.trim();
+      const returnUrl = urlParams.get("return_url")?.trim();
+      if (returnUrl && slug) {
+        void api
+          .validateReturnUrl(slug, returnUrl)
+          .then((res) => {
+            if (res.allowed && res.url) {
+              setVerifiedReturn({ url: res.url, siteName: res.site_name });
+            }
+          })
+          .catch(() => {
+            // Ignore invalid return_url
+          });
+      }
       if (handoffSession) {
         setSessionKey(handoffSession);
       }
@@ -184,6 +201,14 @@ export default function PublicQueueTrackerPage() {
           {data.session_label} · {data.queue_date}
         </p>
         <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+          {verifiedReturn && (
+            <a
+              href={verifiedReturn.url}
+              className="inline-flex items-center rounded-full border border-[#E5DEC9] bg-white px-3 py-1 text-xs font-medium text-[#1B4332] transition hover:bg-[#F8FBF9]"
+            >
+              ← Back to {verifiedReturn.siteName || "website"}
+            </a>
+          )}
           {inCustomerApp && (
             <Link
               href="/app"

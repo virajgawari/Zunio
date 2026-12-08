@@ -9,7 +9,7 @@ import { useSession } from "@/lib/useSession";
 
 function BrandMark() {
   return (
-    <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#1B4332] text-white shadow-xs">
+    <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#1B4332] text-white shadow-xs transition-transform duration-150 group-hover:scale-[1.03]">
       <svg className="h-4 w-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8">
         <path
           d="M10 2.5C6.5 2.5 3.5 5.5 3.5 9c0 4.5 6.5 8.5 6.5 8.5s6.5-4 6.5-8.5c0-3.5-3-6.5-6.5-6.5z"
@@ -88,7 +88,7 @@ function TopNavBar({ pathname }: { pathname: string }) {
   }
 
   return (
-    <header className="sticky top-0 z-30 border-b border-[#E6DFD5] bg-[#F6F3EE]/90 backdrop-blur-md">
+    <header className="sticky top-0 z-30 border-b border-[#E6DFD5] bg-[#F6F3EE]/90 shadow-[0_1px_0_rgba(31,28,24,0.04)] backdrop-blur-md">
       {tenant?.impersonated_by ? (
         <div role="status" className="flex flex-wrap items-center justify-center gap-3 bg-[#B91C1C] px-4 py-1.5 text-xs font-medium text-white">
           <span>Impersonating {tenant.business_name} as {tenant.impersonated_by}. Actions are audit-logged.</span>
@@ -99,7 +99,7 @@ function TopNavBar({ pathname }: { pathname: string }) {
       ) : null}
       <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-5 sm:px-8">
         {/* Left: Brand */}
-        <Link href="/" className="inline-flex min-h-11 shrink-0 items-center gap-2.5">
+        <Link href="/" className="group inline-flex min-h-11 shrink-0 items-center gap-2.5">
           <BrandMark />
           <div className="leading-tight">
             <span className="font-display block text-[17px] font-semibold tracking-tight text-[#1F1C18]">
@@ -153,7 +153,7 @@ function TopNavBar({ pathname }: { pathname: string }) {
               <button
                 type="button"
                 onClick={() => void logout()}
-                className="inline-flex min-h-10 items-center rounded-full border border-[#E2D9CE] bg-white px-4 py-1.5 text-xs font-semibold text-[#1F1C18] transition-colors hover:border-[#CFC4B5]"
+                className="inline-flex min-h-10 items-center rounded-full border border-[#E2D9CE] bg-white px-4 py-1.5 text-xs font-semibold text-[#1F1C18] transition-all hover:border-[#CFC4B5] hover:bg-[#FAF8F5] active:scale-[0.98]"
               >
                 Log out
               </button>
@@ -162,13 +162,13 @@ function TopNavBar({ pathname }: { pathname: string }) {
             <>
               <Link
                 href="/login"
-                className="inline-flex min-h-10 items-center rounded-full border border-[#E2D9CE] bg-white px-4 py-1.5 text-xs font-semibold text-[#1F1C18] transition-colors hover:border-[#CFC4B5]"
+                className="inline-flex min-h-10 items-center rounded-full border border-[#E2D9CE] bg-white px-4 py-1.5 text-xs font-semibold text-[#1F1C18] transition-all hover:border-[#CFC4B5] hover:bg-[#FAF8F5] active:scale-[0.98]"
               >
                 Log in
               </Link>
               <Link
                 href="/onboarding"
-                className="inline-flex min-h-10 items-center rounded-full bg-[#1B4332] px-4 py-1.5 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-[#143326]"
+                className="inline-flex min-h-10 items-center rounded-full bg-[#1B4332] px-4 py-1.5 text-xs font-semibold text-white shadow-xs transition-all hover:bg-[#143326] active:scale-[0.98]"
               >
                 + Add Business
               </Link>

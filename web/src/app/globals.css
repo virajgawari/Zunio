@@ -33,8 +33,41 @@ body {
   background-color: var(--surface-card);
   border: 1px solid var(--border-warm);
   box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.8),
     0 1px 2px rgba(31, 28, 24, 0.04),
-    0 10px 28px -16px rgba(31, 28, 24, 0.08);
+    0 12px 32px -18px rgba(31, 28, 24, 0.1);
+}
+
+.card-interactive {
+  transition: transform 180ms ease, box-shadow 180ms ease, border-color 180ms ease;
+}
+.card-interactive:hover {
+  transform: translateY(-1px);
+  border-color: #d6cdc0;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 4px 12px rgba(31, 28, 24, 0.06),
+    0 16px 36px -18px rgba(31, 28, 24, 0.12);
+}
+
+:focus-visible {
+  outline: 2px solid rgba(27, 67, 50, 0.38);
+  outline-offset: 2px;
+}
+
+.scroll-warm::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.scroll-warm::-webkit-scrollbar-track {
+  background: transparent;
+}
+.scroll-warm::-webkit-scrollbar-thumb {
+  background: #d8cfc3;
+  border-radius: 9999px;
+}
+.scroll-warm::-webkit-scrollbar-thumb:hover {
+  background: #bfb4a4;
 }
 
 .tabular {
