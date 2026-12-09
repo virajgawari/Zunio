@@ -391,3 +391,24 @@ async def test_send_typing_indicator_posts_read_and_typing_payload() -> None:
         "message_id": "wamid.inbound.001",
         "typing_indicator": {"type": "text"},
     }
+
+
+def test_format_for_whatsapp_strips_markdown_artifacts() -> None:
+    from app.services.whatsapp_v4 import format_for_whatsapp
+
+    raw = (
+        "### Pricing Plans\n"
+        "* **Starter Plan**: ₹1,999/mo\n"
+        "- __Growth Plan__: ₹4,999/mo\n\n\n"
+        "Book via [Live Queue](https://zeroleak-nu.vercel.app/q/zeroleak)\n"
+    )
+    formatted = format_for_whatsapp(raw)
+    assert "**" not in formatted
+    assert "###" not in formatted
+    assert "\n\n\n" not in formatted
+    assert not formatted.endswith("\n")
+    assert "*Pricing Plans*" in formatted
+    assert "• *Starter Plan*: ₹1,999/mo" in formatted
+    assert "• *Growth Plan*: ₹4,999/mo" in formatted
+    assert "Live Queue: https://zeroleak-nu.vercel.app/q/zeroleak" in formatted
+

@@ -11,11 +11,12 @@ Supports:
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import func, select
@@ -46,6 +47,114 @@ DEFAULT_QUEUE_SESSIONS: list[dict[str, Any]] = [
     },
 ]
 DEFAULT_NOTIFY_AHEAD = [3, 1]
+BOOKED_TOKEN_BUFFER_MINUTES = 10
+
+_MINUTES_TEXT_RE = re.compile(r"\b(\d{1,3})\s*(?:min|mins|minute|minutes)\b", re.IGNORECASE)
+_HOURS_TEXT_RE = re.compile(r"\b(\d+(?:\.\d+)?)\s*(?:hr|hrs|hour|hours)\b", re.IGNORECASE)
+
+
+def _clamp_duration_minutes(minutes: int) -> int:
+    return max(5, min(240, minutes))
+
+
+def slot_duration_minutes(start_iso: str | None, end_iso: str | None) -> int | None:
+    """Return clamped duration in minutes between two ISO-8601 timestamps, or None."""
+    if not start_iso or not end_iso:
+        return None
+    try:
+        s_raw = start_iso.strip()
+        e_raw = end_iso.strip()
+        if s_raw.endswith("Z"):
+            s_raw = s_raw[:-1] + "+00:00"
+        if e_raw.endswith("Z"):
+            e_raw = e_raw[:-1] + "+00:00"
+        start_dt = datetime.fromisoformat(s_raw)
+        end_dt = datetime.fromisoformat(e_raw)
+    except ValueError:
+        return None
+    diff_secs = (end_dt - start_dt).total_seconds()
+    if diff_secs <= 0:
+        return None
+    return _clamp_duration_minutes(int(round(diff_secs / 60)))
+
+
+def infer_token_duration_minutes(
+    tenant: Tenant,
+    *,
+    explicit_minutes: int | None = None,
+    service_name: str | None = None,
+    notes: str | None = None,
+) -> int | None:
+    """Resolve a token's booked duration in minutes from explicit value, catalog, or notes.
+
+    Returns None for standard walk-in tokens so they fall back to `tenant.avg_token_minutes`.
+    """
+    if explicit_minutes is not None and explicit_minutes > 0:
+        return _clamp_duration_minutes(int(explicit_minutes))
+
+    combined = " ".join(p for p in ((service_name or "").strip(), (notes or "").strip()) if p).lower()
+    if not combined:
+        return None
+
+    catalog = getattr(tenant, "service_catalog", None) or []
+    if isinstance(catalog, list):
+        best: tuple[int, int] | None = None
+        for item in catalog:
+            if not isinstance(item, dict):
+                continue
+            kw = str(item.get("service_keyword") or "").strip().lower()
+            try:
+                mins = int(item.get("duration_minutes") or 0)
+            except (TypeError, ValueError):
+                continue
+            if not kw or mins <= 0:
+                continue
+            if kw in combined or combined in kw:
+                if best is None or len(kw) > best[0]:
+                    best = (len(kw), mins)
+        if best is not None:
+            return _clamp_duration_minutes(best[1])
+
+    m_min = _MINUTES_TEXT_RE.search(combined)
+    if m_min:
+        val = int(m_min.group(1))
+        if val > 0:
+            return _clamp_duration_minutes(val)
+
+    m_hr = _HOURS_TEXT_RE.search(combined)
+    if m_hr:
+        try:
+            val = int(round(float(m_hr.group(1)) * 60))
+        except ValueError:
+            val = 0
+        if val > 0:
+            return _clamp_duration_minutes(val)
+
+    return None
+
+
+def effective_token_wait_minutes(
+    token: QueueToken,
+    avg_token_minutes: int,
+    *,
+    buffer_minutes: int = BOOKED_TOKEN_BUFFER_MINUTES,
+) -> int:
+    """Return how many minutes a token contributes to the wait time of those behind it."""
+    dur = getattr(token, "duration_minutes", None)
+    if isinstance(dur, int) and dur > 0:
+        return dur + buffer_minutes
+    return max(1, int(avg_token_minutes or 10))
+
+
+def estimate_wait_minutes(tokens_ahead: list[QueueToken], avg_token_minutes: int) -> int:
+    """Sum effective wait minutes across all tokens currently ahead in the queue."""
+    return sum(effective_token_wait_minutes(tok, avg_token_minutes) for tok in tokens_ahead)
+
+
+def compute_queue_est_wait(snap: QueueSnapshot) -> int:
+    """Total estimated wait minutes for a new/next person joining the queue snapshot."""
+    ahead = ([snap.now_serving] if snap.now_serving is not None else []) + list(snap.waiting)
+    return estimate_wait_minutes(ahead, snap.avg_token_minutes)
 
 
 @dataclass(slots=True)
@@ -183,12 +292,102 @@ async def dispatch_queue_whatsapp(
         return False, wa_url
 
 
-def _tracker_link(tenant: Tenant, web_base_url: str | None) -> str:
+def build_whatsapp_chat_url(tenant: Tenant) -> str | None:
+    """Return a clean https://wa.me/<digits> URL for the business's WhatsApp chat."""
+    raw = (
+        getattr(tenant, "whatsapp_display_phone", None)
+        or getattr(tenant, "owner_whatsapp_phone", None)
+        or ""
+    ).strip()
+    digits = normalize_phone_digits(raw)
+    if len(digits) == 10:
+        digits = f"91{digits}"
+    if not digits:
+        return None
+    return f"https://wa.me/{digits}"
+
+
+def _tracker_link(
+    tenant: Tenant,
+    web_base_url: str | None,
+    *,
+    session_key: str | None = None,
+    phone: str | None = None,
+    source: str | None = None,
+) -> str:
     slug = (getattr(tenant, "public_slug", None) or "").strip()
     base = (web_base_url or "").rstrip("/")
-    if slug and base:
-        return f"{base}/q/{slug}"
-    return ""
+    if not slug or not base:
+        return ""
+    params: dict[str, str] = {}
+    if session_key and session_key.strip():
+        params["session"] = session_key.strip()
+    if phone:
+        digits = normalize_phone_digits(phone)
+        if digits:
+            params["phone"] = digits
+    src = (source or "").strip().lower()
+    if src == "whatsapp":
+        params["from"] = "whatsapp"
+    elif src == "web":
+        params["from"] = "web"
+    qs = f"?{urlencode(params)}" if params else ""
+    return f"{base}/q/{slug}{qs}"
+
+
+_ISO_DT_RE = re.compile(
+    r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:[+-]\d{2}:\d{2}|Z)?)"
+)
+
+
+def format_iso_date_time(iso_str: str, tz_name: str = "Asia/Kolkata") -> tuple[str, str] | None:
+    """Convert ISO-8601 datetime into ('Dec 9, 2026', '2:00 PM') in tenant timezone."""
+    try:
+        raw = iso_str.strip()
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    try:
+        tz = ZoneInfo(tz_name or "Asia/Kolkata")
+    except ZoneInfoNotFoundError:
+        tz = ZoneInfo("Asia/Kolkata")
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=tz)
+    else:
+        dt = dt.astimezone(tz)
+    date_str = f"{dt.strftime('%b')} {dt.day}, {dt.year}"
+    suffix = "AM" if dt.hour < 12 else "PM"
+    hour_12 = dt.hour % 12 or 12
+    time_str = f"{hour_12}:{dt.minute:02d} {suffix}"
+    return date_str, time_str
+
+
+def format_appointment_notes(notes: str | None, tz_name: str = "Asia/Kolkata") -> str | None:
+    """Format token appointment notes with readable Date / 12-hour Time lines."""
+    clean = (notes or "").strip()
+    if not clean:
+        return None
+    if "Date :" in clean and "Time :" in clean:
+        return clean
+    match = _ISO_DT_RE.search(clean)
+    if not match:
+        return clean
+    parsed = format_iso_date_time(match.group(1), tz_name)
+    if parsed is None:
+        return clean
+    date_str, time_str = parsed
+    before = clean[: match.start()].strip(" ·-\n\t")
+    after = clean[match.end() :].strip(" ·-\n\t")
+    lines: list[str] = []
+    if before:
+        lines.append(f"Service: {before}")
+    lines.append(f"Date : {date_str}")
+    lines.append(f"Time : {time_str}")
+    if after:
+        lines.append(after)
+    return "\n".join(lines)
 
 
 async def _next_token_number(
@@ -319,10 +518,16 @@ async def request_token(
     lead_id: uuid.UUID | None = None,
     notes: str | None = None,
     queue_date: date | None = None,
+    duration_minutes: int | None = None,
 ) -> QueueToken:
     """Create a token request in `pending_approval` (token_number assigned on approval)."""
     q_date = queue_date or tenant_local_date(tenant)
     session = resolve_active_session(tenant, session_key)
+    resolved_duration = infer_token_duration_minutes(
+        tenant,
+        explicit_minutes=duration_minutes,
+        notes=notes,
+    )
     row = QueueToken(
         id=uuid.uuid4(),
         tenant_id=tenant.id,
@@ -335,6 +540,7 @@ async def request_token(
         customer_name=customer_name.strip() or "Customer",
         customer_phone=customer_phone.strip(),
         notes=(notes or "").strip() or None,
+        duration_minutes=resolved_duration,
     )
     db.add(row)
     await db.flush()
@@ -351,6 +557,7 @@ def _build_token_card(
     link: str | None = None,
 ) -> dict[str, Any]:
     """Build a serializable ChatAttachment token card from DB QueueToken fields."""
+    tz_name = getattr(tenant, "timezone", None) or "Asia/Kolkata"
     return ChatAttachment(
         type="token",
         title=tenant.business_name,
@@ -362,7 +569,7 @@ def _build_token_card(
         people_ahead=people_ahead,
         est_wait_minutes=est_wait,
         customer_name=row.customer_name,
-        appointment_info=row.notes,
+        appointment_info=format_appointment_notes(row.notes, tz_name),
     ).model_dump(mode="json")
 
 
@@ -414,31 +621,56 @@ async def approve_token(
     row.token_number = next_num
     row.status = QueueTokenStatus.WAITING.value
 
-    waiting_stmt = select(QueueToken).where(
+    active_stmt = select(QueueToken).where(
         QueueToken.tenant_id == tenant.id,
         QueueToken.queue_date == row.queue_date,
         QueueToken.session_key == row.session_key,
-        QueueToken.status == QueueTokenStatus.WAITING.value,
+        QueueToken.status.in_(
+            [QueueTokenStatus.CALLED.value, QueueTokenStatus.WAITING.value]
+        ),
     )
-    waiting_rows = list((await db.execute(waiting_stmt)).scalars().all())
-    people_ahead = sum(
-        1 for r in waiting_rows if r.token_number is not None and r.token_number < next_num
-    )
+    active_rows = list((await db.execute(active_stmt)).scalars().all())
+    ahead_tokens = [
+        r
+        for r in active_rows
+        if r.status == QueueTokenStatus.CALLED.value
+        or (
+            r.status == QueueTokenStatus.WAITING.value
+            and r.token_number is not None
+            and r.token_number < next_num
+        )
+    ]
+    people_ahead = len(ahead_tokens)
     avg_min = max(1, int(getattr(tenant, "avg_token_minutes", 10) or 10))
-    est_wait = (people_ahead + 1) * avg_min
+    est_wait = estimate_wait_minutes(ahead_tokens, avg_min)
 
     session = resolve_active_session(tenant, row.session_key)
-    link = _tracker_link(tenant, web_base_url)
-    parts = [f"Token #{next_num} confirmed for {session['label']} at {tenant.business_name}."]
-    if row.notes:
-        parts.append(f"Appointment: {row.notes}")
+    wa_link = _tracker_link(
+        tenant,
+        web_base_url,
+        session_key=row.session_key,
+        phone=row.customer_phone,
+        source="whatsapp",
+    )
+    card_link = _tracker_link(
+        tenant,
+        web_base_url,
+        session_key=row.session_key,
+        phone=row.customer_phone,
+        source=row.source,
+    )
+    tz_name = getattr(tenant, "timezone", None) or "Asia/Kolkata"
+    formatted_notes = format_appointment_notes(row.notes, tz_name)
+    parts = [f"✅ *Token #{next_num} Confirmed* — {session['label']} at {tenant.business_name}"]
+    if formatted_notes:
+        parts.append(formatted_notes)
     if people_ahead == 0:
-        parts.append("Queue: You are next in line!")
+        parts.append("🔔 Queue: You are next in line!")
     else:
-        parts.append(f"Queue: {people_ahead} ahead (~{est_wait} min wait)")
-    parts.append("We will message you when your turn is near.")
-    if link:
-        parts.append(f"Live queue: {link}")
+        parts.append(f"👥 Queue: {people_ahead} ahead (~{est_wait} min wait)")
+    parts.append("📩 We will message you when your turn is near.")
+    if wa_link:
+        parts.append(f"🔗 Live queue: {wa_link}")
     msg = "\n".join(parts)
 
     sent, wa_url = await dispatch_queue_whatsapp(
@@ -450,7 +682,7 @@ async def approve_token(
         session_label=session["label"],
         people_ahead=people_ahead,
         est_wait=est_wait,
-        link=link,
+        link=card_link,
     )
     _record_lead_chat_message(
         db,
@@ -485,11 +717,17 @@ async def create_walkin_token(
     notes: str | None = None,
     queue_date: date | None = None,
     web_base_url: str | None = None,
+    duration_minutes: int | None = None,
 ) -> tuple[QueueToken, str]:
     """Immediately issue a `waiting` token for a walk-in patient at the reception desk."""
     q_date = queue_date or tenant_local_date(tenant)
     session = resolve_active_session(tenant, session_key)
     next_num = await _next_token_number(db, tenant.id, q_date, session["key"])
+    resolved_duration = infer_token_duration_minutes(
+        tenant,
+        explicit_minutes=duration_minutes,
+        notes=notes,
+    )
     row = QueueToken(
         id=uuid.uuid4(),
         tenant_id=tenant.id,
@@ -502,14 +740,21 @@ async def create_walkin_token(
         customer_name=customer_name.strip() or "Walk-in",
         customer_phone=customer_phone.strip(),
         notes=(notes or "").strip() or None,
+        duration_minutes=resolved_duration,
     )
     db.add(row)
     await db.flush()
 
-    link = _tracker_link(tenant, web_base_url)
-    msg = f"Token #{next_num} issued for {session['label']} at {tenant.business_name}."
+    link = _tracker_link(
+        tenant,
+        web_base_url,
+        session_key=session["key"],
+        phone=row.customer_phone,
+        source="whatsapp",
+    )
+    msg = f"🎟️ *Token #{next_num}* issued for {session['label']} at *{tenant.business_name}*."
     if link:
-        msg += f" Live queue: {link}"
+        msg += f"\n🔗 Live queue: {link}"
     return row, build_wa_me_url(row.customer_phone, msg)
 
 
@@ -553,15 +798,21 @@ async def advance_queue_next(
     alerts: list[QueueAlertItem] = []
     avg_min = max(1, int(getattr(tenant, "avg_token_minutes", 10) or 10))
     far_ahead, near_ahead = _notify_ahead_thresholds(tenant)
-    link = _tracker_link(tenant, web_base_url)
 
     if waiting:
         next_patient = waiting.pop(0)
         next_patient.status = QueueTokenStatus.CALLED.value
         if next_patient.notified_next_at is None and next_patient.token_number is not None:
+            next_link = _tracker_link(
+                tenant,
+                web_base_url,
+                session_key=next_patient.session_key,
+                phone=next_patient.customer_phone,
+                source=next_patient.source,
+            )
             msg = (
-                f"Token #{next_patient.token_number}: It's your turn now at {tenant.business_name}! "
-                f"Please proceed to reception."
+                f"🔔 *Token #{next_patient.token_number}*: It's your turn now at *{tenant.business_name}*! "
+                f"Please proceed to reception. 🙌"
             )
             sent, wa_url = await dispatch_queue_whatsapp(
                 tenant, next_patient.customer_phone, msg, whatsapp_client=whatsapp_client
@@ -578,7 +829,7 @@ async def advance_queue_next(
                         session_label=session["label"],
                         people_ahead=0,
                         est_wait=0,
-                        link=link,
+                        link=next_link,
                     )
                 ],
             )
@@ -601,14 +852,22 @@ async def advance_queue_next(
         for idx, patient in enumerate(waiting, start=1):
             if patient.token_number is None:
                 continue
-            est_mins = idx * avg_min
+            ahead_tokens = [next_patient, *waiting[: idx - 1]]
+            est_mins = estimate_wait_minutes(ahead_tokens, avg_min)
             if idx == near_ahead and patient.notified_next_at is None:
                 msg = (
-                    f"Token #{patient.token_number}: You are next ({idx} ahead, ~{est_mins} min) "
-                    f"at {tenant.business_name}. Please be near reception."
+                    f"⏳ *Token #{patient.token_number}*: You are next ({idx} ahead, ~{est_mins} min) "
+                    f"at *{tenant.business_name}*. Please be near reception."
                 )
                 sent, wa_url = await dispatch_queue_whatsapp(
                     tenant, patient.customer_phone, msg, whatsapp_client=whatsapp_client
+                )
+                patient_link = _tracker_link(
+                    tenant,
+                    web_base_url,
+                    session_key=patient.session_key,
+                    phone=patient.customer_phone,
+                    source=patient.source,
                 )
                 _record_lead_chat_message(
                     db,
@@ -622,7 +881,7 @@ async def advance_queue_next(
                             session_label=session["label"],
                             people_ahead=idx,
                             est_wait=est_mins,
-                            link=link,
+                            link=patient_link,
                         )
                     ],
                 )
@@ -643,11 +902,18 @@ async def advance_queue_next(
             elif idx == far_ahead and patient.notified_approaching_at is None:
                 unit = "person" if idx == 1 else "people"
                 msg = (
-                    f"Token #{patient.token_number}: {idx} {unit} ahead of you "
-                    f"(~{est_mins} min) at {tenant.business_name}. Please start heading over."
+                    f"🚶 *Token #{patient.token_number}*: {idx} {unit} ahead of you "
+                    f"(~{est_mins} min) at *{tenant.business_name}*. Please start heading over."
                 )
                 sent, wa_url = await dispatch_queue_whatsapp(
                     tenant, patient.customer_phone, msg, whatsapp_client=whatsapp_client
+                )
+                patient_link = _tracker_link(
+                    tenant,
+                    web_base_url,
+                    session_key=patient.session_key,
+                    phone=patient.customer_phone,
+                    source=patient.source,
                 )
                 _record_lead_chat_message(
                     db,
@@ -661,7 +927,7 @@ async def advance_queue_next(
                             session_label=session["label"],
                             people_ahead=idx,
                             est_wait=est_mins,
-                            link=link,
+                            link=patient_link,
                         )
                     ],
                 )
@@ -740,7 +1006,7 @@ async def summarize_queue_for_ai(db: AsyncSession, tenant: Tenant) -> str:
         else "none yet"
     )
     waiting_count = len(snap.waiting)
-    est_wait = waiting_count * snap.avg_token_minutes
+    est_wait = compute_queue_est_wait(snap)
     paused_note = " Queue is currently PAUSED." if snap.queue_paused else ""
     return (
         f"Live Token Queue for {tenant.business_name} ({snap.queue_date.isoformat()}): "

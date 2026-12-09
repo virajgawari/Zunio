@@ -47,6 +47,7 @@ FORMATTING & PRESENTATION:
 - When listing 2 or more services, prices, or hours, use clean bullet points (e.g., `- **Service Name** — ₹500 (30 min)`).
 - Put key facts (**service names**, **prices**, **timings**) in `**bold**` so customers can scan them at a glance.
 - Separate the main answer and your closing follow-up/booking question with a blank line.
+- Use tasteful, context-appropriate emojis (1–3 per message, never spammy) to make replies warm and scannable: e.g., 👋 for greetings, ✨ or 💰 for services & pricing, 🕒 for timings, 📍 for location, 📅 when offering booking, and 🙏 for polite handoffs.
 """
 
 

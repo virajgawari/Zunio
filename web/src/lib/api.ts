@@ -545,6 +545,7 @@ export interface QueueTokenItem {
   customer_name: string;
   customer_phone: string;
   notes: string | null;
+  duration_minutes?: number | null;
   created_at: string;
 }
 
@@ -592,6 +593,7 @@ export interface PublicQueueResponse {
   est_wait_minutes: number;
   avg_token_minutes: number;
   queue_paused: boolean;
+  whatsapp_chat_url?: string | null;
   my_token: {
     id: string;
     status: string;
@@ -599,6 +601,10 @@ export interface PublicQueueResponse {
     session_key: string;
     people_ahead: number | null;
     est_wait_minutes: number | null;
+    customer_name?: string | null;
+    notes?: string | null;
+    duration_minutes?: number | null;
+    source?: string | null;
   } | null;
 }
 

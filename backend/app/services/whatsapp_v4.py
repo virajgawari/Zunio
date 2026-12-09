@@ -16,6 +16,27 @@ from app.services.usage import record_usage
 
 GRAPH_API_BASE = "https://graph.facebook.com"
 
+_MD_HEADING_RE = re.compile(r"^[ \t]*#{1,6}[ \t]+(.+?)[ \t]*$", re.MULTILINE)
+_MD_BOLD_RE = re.compile(r"\*\*[ \t]*([^*\n]+?)[ \t]*\*\*")
+_MD_BOLD_UNDERSCORE_RE = re.compile(r"__[ \t]*([^_\n]+?)[ \t]*__")
+_MD_BULLET_RE = re.compile(r"^[ \t]*[-*][ \t]+", re.MULTILINE)
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
+_MULTI_NEWLINE_RE = re.compile(r"\n{3,}")
+
+
+def format_for_whatsapp(text: str) -> str:
+    """Convert standard Markdown (**, ###, -/* bullets, [label](url)) into clean WhatsApp formatting."""
+    if not text:
+        return text
+    out = _MD_LINK_RE.sub(r"\1: \2", text)
+    out = _MD_HEADING_RE.sub(r"*\1*", out)
+    out = _MD_BOLD_RE.sub(r"*\1*", out)
+    out = _MD_BOLD_UNDERSCORE_RE.sub(r"*\1*", out)
+    out = _MD_BULLET_RE.sub("• ", out)
+    out = out.replace("**", "")
+    out = _MULTI_NEWLINE_RE.sub("\n\n", out)
+    return out.strip()
+
 
 class WhatsAppAPIError(RuntimeError):
     """Raised when Meta Graph API returns a non-2xx response."""
@@ -157,13 +178,14 @@ class WhatsAppCloudClient:
         body: str,
     ) -> str | None:
         """Send a non-template WhatsApp text message and return the Meta wamid."""
+        formatted_body = format_for_whatsapp(body)
         url = f"{GRAPH_API_BASE}/{self.settings.whatsapp_api_version}/{phone_number_id}/messages"
         payload = {
             "messaging_product": "whatsapp",
             "recipient_type": "individual",
             "to": normalize_phone_digits(to_phone),
             "type": "text",
-            "text": {"preview_url": ("http://" in body or "https://" in body), "body": body},
+            "text": {"preview_url": ("http://" in formatted_body or "https://" in formatted_body), "body": formatted_body},
         }
         started = time.monotonic()
         try:

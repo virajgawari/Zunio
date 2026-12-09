@@ -59,6 +59,7 @@ from app.services.gcal import (
     _parse_iso,
     book_local_appointment,
     find_duplicate_appointment_for_phone,
+    resolve_service_duration,
 )
 from app.services.llm_client import AllProvidersFailedError
 from app.services.notify import (
@@ -69,10 +70,12 @@ from app.services.notify import (
     send_owner_email,
 )
 from app.services.queue import (
+    estimate_wait_minutes,
     find_active_token_for_phone,
     get_tenant_sessions,
     request_token,
     resolve_active_session,
+    slot_duration_minutes,
     tenant_local_date,
 )
 from app.services.vision import (
@@ -404,16 +407,28 @@ async def _get_latest_queue_token(
     people_ahead: int | None = None
     est_wait: int | None = None
     if row.status == QueueTokenStatus.WAITING.value and row.token_number is not None:
-        ahead_stmt = select(func.count(QueueToken.id)).where(
+        active_stmt = select(QueueToken).where(
             QueueToken.tenant_id == tenant.id,
             QueueToken.queue_date == row.queue_date,
             QueueToken.session_key == row.session_key,
-            QueueToken.status == QueueTokenStatus.WAITING.value,
-            QueueToken.token_number < row.token_number,
+            QueueToken.status.in_(
+                [QueueTokenStatus.CALLED.value, QueueTokenStatus.WAITING.value]
+            ),
         )
-        people_ahead = int((await db.execute(ahead_stmt)).scalar_one() or 0)
+        active_rows = list((await db.execute(active_stmt)).scalars().all())
+        ahead_tokens = [
+            q
+            for q in active_rows
+            if q.status == QueueTokenStatus.CALLED.value
+            or (
+                q.status == QueueTokenStatus.WAITING.value
+                and q.token_number is not None
+                and q.token_number < row.token_number
+            )
+        ]
+        people_ahead = len(ahead_tokens)
         avg_min = max(1, int(getattr(tenant, "avg_token_minutes", 10) or 10))
-        est_wait = (people_ahead + 1) * avg_min
+        est_wait = estimate_wait_minutes(ahead_tokens, avg_min)
 
     return PublicChatTokenSummary(
         id=row.id,
@@ -977,6 +992,10 @@ async def book_public_token(
             notes=combined_notes,
         )
 
+    booked_mins = (
+        slot_duration_minutes(slot.start_iso, slot.end_iso)
+        or resolve_service_duration(tenant, service_name)
+    )
     await request_token(
         db,
         tenant,
@@ -986,6 +1005,7 @@ async def book_public_token(
         source="web",
         lead_id=lead.id,
         notes=combined_notes,
+        duration_minutes=booked_mins,
     )
 
     lead.proposed_slots = []
@@ -994,8 +1014,8 @@ async def book_public_token(
 
     inbound_summary = f"Requested {slot_human}" + (f" ({reason_clean})" if reason_clean else "")
     reply_text = (
-        f"Your appointment request for {service_name} on {slot_human} has been sent to {tenant.business_name}. "
-        "You'll see your token card right here as soon as reception accepts it."
+        f"Your request for {service_name} on {slot_human} has been sent to {tenant.business_name} for approval. "
+        "You will receive your token right here once reception approves it."
     )
     db.add(
         Message(

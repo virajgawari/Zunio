@@ -551,6 +551,8 @@ ALTER TABLE appointments
 
 ALTER TABLE queue_tokens
     ADD COLUMN IF NOT EXISTS website_connection_id UUID REFERENCES website_connections(id) ON DELETE SET NULL;
+ALTER TABLE queue_tokens
+    ADD COLUMN IF NOT EXISTS duration_minutes INTEGER;
 
 -- -----------------------------------------------------------------------------
 -- 11. Semantic Answer Cache (Tenant-Scoped pgvector L2 Cache)

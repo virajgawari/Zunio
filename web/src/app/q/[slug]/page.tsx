@@ -12,6 +12,19 @@ import {
 } from "@/lib/mobileApp";
 import { OpenInAppBanner } from "@/components/OpenInAppBanner";
 
+function formatHhmm12h(hhmm: string): string {
+  const parts = hhmm.trim().split(":");
+  if (parts.length < 2) return hhmm;
+  const hour = Number(parts[0]);
+  const minute = Number(parts[1]);
+  if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+    return hhmm;
+  }
+  const suffix = hour < 12 ? "AM" : "PM";
+  const hour12 = hour % 12 || 12;
+  return `${hour12}:${String(minute).padStart(2, "0")} ${suffix}`;
+}
+
 export default function PublicQueueTrackerPage() {
   const params = useParams<{ slug: string }>();
   const slug = typeof params?.slug === "string" ? params.slug : "";
@@ -30,6 +43,7 @@ export default function PublicQueueTrackerPage() {
     url: string;
     siteName: string | null;
   } | null>(null);
+  const [entrySource, setEntrySource] = useState<"whatsapp" | "web" | null>(null);
 
   useEffect(() => {
     const appMode = isCustomerApp();
@@ -41,7 +55,19 @@ export default function PublicQueueTrackerPage() {
       const urlParams = new URLSearchParams(window.location.search);
       const handoffSession = urlParams.get("session")?.trim();
       const handoffPhone = urlParams.get("phone")?.trim();
+      const handoffFrom = urlParams.get("from")?.trim().toLowerCase();
       const returnUrl = urlParams.get("return_url")?.trim();
+      if (handoffFrom === "whatsapp" || handoffFrom === "web") {
+        setEntrySource(handoffFrom);
+        if (slug) {
+          window.sessionStorage.setItem(`zl_queue_source_${slug}`, handoffFrom);
+        }
+      } else if (slug) {
+        const savedSource = window.sessionStorage.getItem(`zl_queue_source_${slug}`);
+        if (savedSource === "whatsapp" || savedSource === "web") {
+          setEntrySource(savedSource);
+        }
+      }
       if (returnUrl && slug) {
         void api
           .validateReturnUrl(slug, returnUrl)
@@ -174,6 +200,11 @@ export default function PublicQueueTrackerPage() {
 
   if (!data) return null;
 
+  const isFromWhatsApp =
+    entrySource === "whatsapp" ||
+    (entrySource === null && data.my_token?.source === "whatsapp");
+  const whatsappChatUrl = data.whatsapp_chat_url || null;
+
   return (
     <div className="mx-auto max-w-md px-4 py-8">
       {!inCustomerApp && showAppPrompt && (
@@ -217,12 +248,21 @@ export default function PublicQueueTrackerPage() {
               ← All Businesses
             </Link>
           )}
-          <Link
-            href={`/b/${encodeURIComponent(slug)}?mode=chat`}
-            className="inline-flex items-center rounded-full border border-[#E5DEC9] bg-white px-3 py-1 text-xs font-medium text-[#1B4332] transition hover:bg-[#F8FBF9]"
-          >
-            ← Open Assistant Chat
-          </Link>
+          {isFromWhatsApp && whatsappChatUrl ? (
+            <a
+              href={whatsappChatUrl}
+              className="inline-flex items-center rounded-full border border-[#E5DEC9] bg-white px-3 py-1 text-xs font-medium text-[#1B4332] transition hover:bg-[#F8FBF9]"
+            >
+              ← Open WhatsApp Chat
+            </a>
+          ) : (
+            <Link
+              href={`/b/${encodeURIComponent(slug)}?mode=chat`}
+              className="inline-flex items-center rounded-full border border-[#E5DEC9] bg-white px-3 py-1 text-xs font-medium text-[#1B4332] transition hover:bg-[#F8FBF9]"
+            >
+              ← Open Assistant Chat
+            </Link>
+          )}
         </div>
       </div>
 
@@ -240,7 +280,7 @@ export default function PublicQueueTrackerPage() {
                   : "border border-[#E5DEC9] bg-white text-[#575049]"
               }`}
             >
-              {s.label} ({s.start}–{s.end})
+              {s.label} ({formatHhmm12h(s.start)}–{formatHhmm12h(s.end)})
             </button>
           ))}
         </div>
@@ -317,6 +357,26 @@ export default function PublicQueueTrackerPage() {
           ) : (
             <div className="text-center text-xs text-[#6B645C]">
               Token #{data.my_token.token_number ?? "—"} status: {data.my_token.status}
+            </div>
+          )}
+          {(data.my_token.customer_name || data.my_token.notes || data.my_token.duration_minutes) && (
+            <div className="mt-4 border-t border-[#EFECE6] pt-3 text-left text-xs text-[#4A453E]">
+              {data.my_token.customer_name && (
+                <p>
+                  <span className="font-semibold text-[#1F1C18]">Name:</span>{" "}
+                  {data.my_token.customer_name}
+                </p>
+              )}
+              {data.my_token.duration_minutes &&
+                !(data.my_token.notes || "").toLowerCase().includes("duration") && (
+                  <p className="mt-1">
+                    <span className="font-semibold text-[#1F1C18]">Duration:</span>{" "}
+                    {data.my_token.duration_minutes} min
+                  </p>
+                )}
+              {data.my_token.notes && (
+                <p className="mt-1 whitespace-pre-line">{data.my_token.notes}</p>
+              )}
             </div>
           )}
         </div>

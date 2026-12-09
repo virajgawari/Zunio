@@ -22,11 +22,16 @@ from app.services.business_profile import booking_on
 from app.services.queue import (
     QueueAlertItem,
     QueueSnapshot,
+    _phones_match,
     advance_queue_next,
     approve_token,
     build_wa_me_url,
+    build_whatsapp_chat_url,
+    compute_queue_est_wait,
     create_walkin_token,
+    estimate_wait_minutes,
     find_active_token_for_phone,
+    format_appointment_notes,
     get_queue_snapshot,
     request_token,
     resolve_active_session,
@@ -61,6 +66,7 @@ class QueueTokenItem(BaseModel):
     customer_name: str
     customer_phone: str
     notes: str | None = None
+    duration_minutes: int | None = None
     created_at: datetime
 
 
@@ -106,6 +112,7 @@ class QueueWalkinRequest(BaseModel):
     session_key: str | None = Field(default=None, max_length=40)
     queue_date: date | None = None
     notes: str | None = Field(default=None, max_length=500)
+    duration_minutes: int | None = Field(default=None, ge=5, le=240)
 
 
 class QueueWalkinResponse(BaseModel):
@@ -138,6 +145,10 @@ class PublicMyTokenOut(BaseModel):
     session_key: str
     people_ahead: int | None = None
     est_wait_minutes: int | None = None
+    customer_name: str | None = None
+    notes: str | None = None
+    duration_minutes: int | None = None
+    source: str | None = None
 
 
 class PublicQueueResponse(BaseModel):
@@ -153,6 +164,7 @@ class PublicQueueResponse(BaseModel):
     est_wait_minutes: int
     avg_token_minutes: int
     queue_paused: bool
+    whatsapp_chat_url: str | None = None
     my_token: PublicMyTokenOut | None = None
 
 
@@ -161,6 +173,7 @@ class PublicTokenRequestIn(BaseModel):
     customer_phone: str = Field(..., min_length=6, max_length=32)
     session_key: str | None = Field(default=None, max_length=40)
     notes: str | None = Field(default=None, max_length=500)
+    duration_minutes: int | None = Field(default=None, ge=5, le=240)
 
 
 class PublicTokenRequestOut(BaseModel):
@@ -188,6 +201,7 @@ def _serialize_token(row: QueueToken) -> QueueTokenItem:
         customer_name=row.customer_name,
         customer_phone=row.customer_phone,
         notes=row.notes,
+        duration_minutes=getattr(row, "duration_minutes", None),
         created_at=row.created_at,
     )
 
@@ -361,6 +375,7 @@ async def create_desk_walkin(
         notes=payload.notes,
         queue_date=payload.queue_date,
         web_base_url=settings.web_base_url,
+        duration_minutes=payload.duration_minutes,
     )
     await db.commit()
     return QueueWalkinResponse(token=_serialize_token(row), wa_me_url=wa_url)
@@ -410,8 +425,8 @@ async def get_public_queue(
     snap = await get_queue_snapshot(db, tenant, session_key=session_key)
 
     my_token_out: PublicMyTokenOut | None = None
-    norm_phone = normalize_phone(phone) if phone else None
-    if norm_phone:
+    raw_phone = (phone or "").strip()
+    if raw_phone:
         q_date = tenant_local_date(tenant)
         stmt = (
             select(QueueToken)
@@ -419,12 +434,12 @@ async def get_public_queue(
                 QueueToken.tenant_id == tenant.id,
                 QueueToken.queue_date == q_date,
                 QueueToken.session_key == snap.session_key,
-                QueueToken.customer_phone == norm_phone,
                 QueueToken.status != QueueTokenStatus.CANCELLED.value,
             )
             .order_by(QueueToken.created_at.desc())
         )
-        mine = (await db.execute(stmt)).scalars().first()
+        candidates = list((await db.execute(stmt)).scalars().all())
+        mine = next((row for row in candidates if _phones_match(row.customer_phone, raw_phone)), None)
         if mine is not None:
             ahead: int | None = None
             est: int | None = None
@@ -432,14 +447,16 @@ async def get_public_queue(
                 ahead = 0
                 est = 0
             elif mine.status == QueueTokenStatus.WAITING.value and mine.token_number is not None:
-                ahead = sum(
-                    1
+                ahead_tokens = (
+                    [snap.now_serving] if snap.now_serving is not None else []
+                ) + [
+                    w
                     for w in snap.waiting
                     if w.token_number is not None and w.token_number < mine.token_number
-                )
-                if snap.now_serving is not None:
-                    ahead += 1
-                est = ahead * snap.avg_token_minutes
+                ]
+                ahead = len(ahead_tokens)
+                est = estimate_wait_minutes(ahead_tokens, snap.avg_token_minutes)
+            tz_name = getattr(tenant, "timezone", None) or "Asia/Kolkata"
             my_token_out = PublicMyTokenOut(
                 id=mine.id,
                 status=mine.status,
@@ -447,6 +464,10 @@ async def get_public_queue(
                 session_key=mine.session_key,
                 people_ahead=ahead,
                 est_wait_minutes=est,
+                customer_name=mine.customer_name,
+                notes=format_appointment_notes(mine.notes, tz_name),
+                duration_minutes=getattr(mine, "duration_minutes", None),
+                source=mine.source,
             )
 
     return PublicQueueResponse(
@@ -459,9 +480,10 @@ async def get_public_queue(
         sessions=[QueueSessionItem(**s) for s in snap.sessions],
         now_serving_number=snap.now_serving.token_number if snap.now_serving else None,
         waiting_count=len(snap.waiting),
-        est_wait_minutes=len(snap.waiting) * snap.avg_token_minutes,
+        est_wait_minutes=compute_queue_est_wait(snap),
         avg_token_minutes=snap.avg_token_minutes,
         queue_paused=snap.queue_paused,
+        whatsapp_chat_url=build_whatsapp_chat_url(tenant),
         my_token=my_token_out,
     )
 
@@ -528,6 +550,7 @@ async def request_public_token(
         session_key=session["key"],
         source="web",
         notes=payload.notes,
+        duration_minutes=payload.duration_minutes,
     )
     await db.commit()
 

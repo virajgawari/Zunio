@@ -77,8 +77,10 @@ from app.services.business_profile import booking_on, location_point, products_o
 from app.services.queue import (
     _build_token_card,
     _tracker_link,
+    format_iso_date_time,
     request_token,
     resolve_active_session,
+    slot_duration_minutes,
     summarize_queue_for_ai,
 )
 from app.services.llm_client import MultiProviderLLMClient
@@ -111,6 +113,38 @@ QUOTA_HANDOVER_REPLIES: dict[str, str] = {
     "mr": "आमचा असिस्टंट सध्या उपलब्ध नाही. कृपया {owner} यांच्याशी थेट संपर्क साधा, ते तुम्हाला मदत करतील.",
     "hinglish": "Hamara assistant abhi available nahi hai. Kripya {owner} se seedhe contact karein, woh aapki madad karenge.",
 }
+
+
+def _build_pending_approval_reply(
+    language: str,
+    *,
+    service_name: str,
+    business_name: str,
+    date_str: str | None,
+    time_str: str | None,
+) -> str:
+    """Build a deterministic reply for token/approval requests without claiming the slot is booked."""
+    lang = language if language in ("en", "hi", "mr", "hinglish") else "en"
+    if lang == "hi":
+        header = f"⏳ **{business_name}** में **{service_name}** के लिए आपका अनुरोध मंज़ूरी (approval) के लिए भेज दिया गया है।"
+        footer = "🎟️ रिसेप्शन द्वारा मंज़ूरी मिलने के बाद आपको आपका टोकन मिल जाएगा।"
+    elif lang == "mr":
+        header = f"⏳ **{business_name}** येथे **{service_name}** साठी तुमची विनंती मंजुरीसाठी (approval) पाठवली आहे."
+        footer = "🎟️ रिसेप्शनने मंजुरी दिल्यानंतर तुम्हाला तुमचा टोकन मिळेल."
+    elif lang == "hinglish":
+        header = f"⏳ **{business_name}** mein **{service_name}** ke liye aapki request approval ke liye bhej di gayi hai."
+        footer = "🎟️ Reception ke approve karne ke baad aapko aapka token mil jayega."
+    else:
+        header = f"⏳ Your request for **{service_name}** has been sent to **{business_name}** for approval."
+        footer = "🎟️ You will receive your token once reception approves your request."
+
+    lines = [header]
+    if date_str and time_str:
+        lines.append(f"📅 Date : {date_str}")
+        lines.append(f"🕒 Time : {time_str}")
+    lines.append("")
+    lines.append(footer)
+    return "\n".join(lines)
 
 
 NO_CONTEXT_CONTINUE_REPLIES: dict[LanguageCode, str] = {
@@ -947,20 +981,53 @@ async def _process_inbound_message_impl(
                         if is_token_queue or getattr(tenant, "require_booking_approval", False):
                             active_sess = resolve_active_session(tenant)
                             contact_phone = effective_contact_phone(lead) or lead.customer_phone
-                            token_notes = f"{svc_name} · {booking_out.selected_slot.start_iso}"
+                            booked_mins = (
+                                slot_duration_minutes(
+                                    booking_out.selected_slot.start_iso,
+                                    booking_out.selected_slot.end_iso,
+                                )
+                                or resolve_service_duration(tenant, svc_name)
+                            )
+                            parsed_dt = format_iso_date_time(
+                                booking_out.selected_slot.start_iso,
+                                getattr(tenant, "timezone", None) or "Asia/Kolkata",
+                            )
+                            if parsed_dt is not None:
+                                date_str, time_str = parsed_dt
+                                token_notes = (
+                                    f"Service: {svc_name}\nDate : {date_str}\n"
+                                    f"Time : {time_str}\nDuration : {booked_mins} min"
+                                )
+                            else:
+                                token_notes = (
+                                    f"{svc_name} · {booking_out.selected_slot.start_iso} ({booked_mins} min)"
+                                )
                             if intake_notes_clean:
-                                token_notes = f"{token_notes} · {intake_notes_clean}"
+                                token_notes = f"{token_notes}\n{intake_notes_clean}"
+                            token_source = (
+                                "web" if lead.customer_phone.startswith("web_") else "whatsapp"
+                            )
                             created_token = await request_token(
                                 db,
                                 tenant,
                                 customer_name=lead.customer_name or "Customer",
                                 customer_phone=contact_phone,
                                 session_key=active_sess["key"],
-                                source="web" if lead.customer_phone.startswith("web_") else "whatsapp",
+                                source=token_source,
                                 lead_id=lead.id,
                                 notes=token_notes,
+                                duration_minutes=booked_mins,
                             )
-                            tracker_url = _tracker_link(tenant, settings.web_base_url) or None
+                            tracker_url = (
+                                _tracker_link(
+                                    tenant,
+                                    settings.web_base_url,
+                                    session_key=active_sess["key"],
+                                    phone=contact_phone,
+                                    source=token_source,
+                                )
+                                or None
+                            )
                             created_token_card = ChatAttachment.model_validate(
                                 _build_token_card(
                                     tenant,
@@ -968,6 +1035,13 @@ async def _process_inbound_message_impl(
                                     session_label=active_sess["label"],
                                     link=tracker_url,
                                 )
+                            )
+                            draft_reply = _build_pending_approval_reply(
+                                router_out.detected_language,
+                                service_name=svc_name,
+                                business_name=tenant.business_name,
+                                date_str=date_str if parsed_dt else None,
+                                time_str=time_str if parsed_dt else None,
                             )
                         lead.proposed_slots = []
                         _apply_safe_transition(lead, "BOOKED")

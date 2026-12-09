@@ -458,7 +458,7 @@ async def test_orchestrator_token_queue_creates_pending_token() -> None:
                 return LLMResult(
                     data=BookingOutput(
                         action="confirm_booking",
-                        draft_reply="I have requested a Morning OPD token for you. Reception will confirm your token number shortly.",
+                        draft_reply="Your Consultation slot is booked and confirmed!",
                         selected_slot=now_slot,
                         service_name="Consultation",
                         next_state="BOOKED",
@@ -496,6 +496,11 @@ async def test_orchestrator_token_queue_creates_pending_token() -> None:
     token_cards = [a for a in res.attachments if a.type == "token"]
     assert len(token_cards) == 1
     assert token_cards[0].url is not None and f"/q/{clinic.public_slug}" in token_cards[0].url
+    reply_lower = res.reply_text.lower()
+    assert "approval" in reply_lower
+    assert "token" in reply_lower
+    assert "booked" not in reply_lower
+    assert "confirmed" not in reply_lower
 
 
 @pytest.mark.asyncio
@@ -536,7 +541,7 @@ async def test_approve_advance_and_cancel_record_chat_messages_with_token_card()
     assert card["session_label"] == "Morning OPD"
     assert "Dental Consultation" in (card["appointment_info"] or "")
     assert card["people_ahead"] == 0
-    assert card["url"] == "https://app.example.com/q/arogya"
+    assert card["url"] == "https://app.example.com/q/arogya?session=morning&phone=919820011111&from=web"
 
     # Advancing queue calls Token #1 -> sends "It's your turn" + token card to chat
     await queue_svc.advance_queue_next(
@@ -1033,3 +1038,181 @@ def test_register_request_accepts_booking_enabled_override() -> None:
     if payload.booking_enabled is not None:
         tenant.booking_enabled = payload.booking_enabled
     assert tenant.booking_enabled is False
+
+
+def test_tracker_link_and_appointment_notes_formatting() -> None:
+    from app.services.queue import _tracker_link, format_appointment_notes
+
+    tenant = Tenant(
+        id=uuid.uuid4(),
+        business_name="ZeroLeak",
+        business_category="saas",
+        owner_name="Viraj",
+        owner_email="viraj@zeroleak.example",
+        owner_whatsapp_phone="+919271924497",
+        public_slug="zeroleak",
+        timezone="Asia/Kolkata",
+    )
+    url = _tracker_link(
+        tenant,
+        "https://zeroleak-nu.vercel.app/",
+        session_key="evening",
+        phone="+91 92719 24497",
+    )
+    assert url == "https://zeroleak-nu.vercel.app/q/zeroleak?session=evening&phone=919271924497"
+
+    formatted = format_appointment_notes(
+        "30-Minute Onboarding Call · 2026-12-09T14:00:00+05:30",
+        "Asia/Kolkata",
+    )
+    assert formatted == (
+        "Service: 30-Minute Onboarding Call\n"
+        "Date : Dec 9, 2026\n"
+        "Time : 2:00 PM"
+    )
+
+
+def test_tracker_link_origin_and_whatsapp_chat_url() -> None:
+    from app.services.queue import _tracker_link, build_whatsapp_chat_url
+
+    tenant = _make_clinic(name="ZeroLeak", slug="zeroleak")
+    tenant.owner_whatsapp_phone = "9271924497"
+    tenant.whatsapp_display_phone = None
+
+    wa_tracker = _tracker_link(
+        tenant,
+        "https://zeroleak-nu.vercel.app",
+        session_key="morning",
+        phone="+919820011111",
+        source="whatsapp",
+    )
+    assert (
+        wa_tracker
+        == "https://zeroleak-nu.vercel.app/q/zeroleak?session=morning&phone=919820011111&from=whatsapp"
+    )
+
+    web_tracker = _tracker_link(
+        tenant,
+        "https://zeroleak-nu.vercel.app",
+        session_key="morning",
+        phone="9820011111",
+        source="web",
+    )
+    assert (
+        web_tracker
+        == "https://zeroleak-nu.vercel.app/q/zeroleak?session=morning&phone=9820011111&from=web"
+    )
+
+    assert build_whatsapp_chat_url(tenant) == "https://wa.me/919271924497"
+    tenant.whatsapp_display_phone = "+91 98200 12345"
+    assert build_whatsapp_chat_url(tenant) == "https://wa.me/919820012345"
+
+
+def test_public_queue_returns_whatsapp_chat_url_and_token_source() -> None:
+    rate_limiter.reset()
+    clinic = _make_clinic()
+    clinic.whatsapp_display_phone = "+91 98200 12345"
+    db = _QueueAndCalDB([clinic])
+    tok = QueueToken(
+        id=uuid.uuid4(),
+        tenant_id=clinic.id,
+        lead_id=None,
+        queue_date=queue_svc.tenant_local_date(clinic),
+        session_key="morning",
+        token_number=1,
+        status=QueueTokenStatus.WAITING.value,
+        source="whatsapp",
+        customer_name="Riya",
+        customer_phone="+919820054321",
+        notes=None,
+    )
+    db.tokens.append(tok)
+    client = _client_for(db, clinic)
+
+    res = client.get(f"/api/public/{clinic.public_slug}/queue?phone=9820054321")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["whatsapp_chat_url"] == "https://wa.me/919820012345"
+    assert body["my_token"]["source"] == "whatsapp"
+
+
+def test_smart_duration_wait_time_with_buffer_and_mixed_queue() -> None:
+    rate_limiter.reset()
+    clinic = _make_clinic()
+    clinic.avg_token_minutes = 10
+    db = _QueueAndCalDB([clinic])
+    client = _client_for(db, clinic)
+
+    # 1. Patient #1 books a 30 min call -> duration_minutes=30 -> contributes 30 + 10 = 40 min
+    req1 = client.post(
+        f"/api/public/{clinic.public_slug}/queue/request",
+        json={
+            "customer_name": "Aarav",
+            "customer_phone": "9820001001",
+            "session_key": "morning",
+            "notes": "30 min call",
+        },
+    )
+    assert req1.status_code == 201, req1.text
+    tok1_id = req1.json()["token_id"]
+
+    app1 = client.post(f"/api/desk/{clinic.id}/tokens/{tok1_id}/approve")
+    assert app1.status_code == 200, app1.text
+    assert app1.json()["token"]["duration_minutes"] == 30
+
+    # Top-level queue est_wait_minutes for the next person joining = 40 min (30 + 10 buffer)
+    pub_top = client.get(f"/api/public/{clinic.public_slug}/queue?session_key=morning")
+    assert pub_top.status_code == 200
+    assert pub_top.json()["est_wait_minutes"] == 40
+
+    # 2. Patient #2 requests a standard walk-in/unbooked token -> no duration_minutes (falls back to 10 min)
+    req2 = client.post(
+        f"/api/public/{clinic.public_slug}/queue/request",
+        json={
+            "customer_name": "Bhavna",
+            "customer_phone": "9820001002",
+            "session_key": "morning",
+        },
+    )
+    assert req2.status_code == 201, req2.text
+    tok2_id = req2.json()["token_id"]
+
+    app2 = client.post(f"/api/desk/{clinic.id}/tokens/{tok2_id}/approve")
+    assert app2.status_code == 200, app2.text
+    assert app2.json()["token"]["duration_minutes"] is None
+    assert "~40 min wait" in app2.json()["alert"]["message_text"]
+
+    # Patient #2's tracker shows 40 min wait (1 ahead: #1's 30 min + 10 min buffer)
+    pub2 = client.get(f"/api/public/{clinic.public_slug}/queue?session_key=morning&phone=9820001002")
+    assert pub2.status_code == 200
+    assert pub2.json()["my_token"]["people_ahead"] == 1
+    assert pub2.json()["my_token"]["est_wait_minutes"] == 40
+
+    # 3. Patient #3 joins behind #1 (40 min) and #2 (10 min) -> 50 min wait
+    req3 = client.post(
+        f"/api/public/{clinic.public_slug}/queue/request",
+        json={
+            "customer_name": "Chetan",
+            "customer_phone": "9820001003",
+            "session_key": "morning",
+        },
+    )
+    assert req3.status_code == 201, req3.text
+    app3 = client.post(f"/api/desk/{clinic.id}/tokens/{req3.json()['token_id']}/approve")
+    assert app3.status_code == 200, app3.text
+    assert "~50 min wait" in app3.json()["alert"]["message_text"]
+
+    pub3 = client.get(f"/api/public/{clinic.public_slug}/queue?session_key=morning&phone=9820001003")
+    assert pub3.status_code == 200
+    assert pub3.json()["my_token"]["people_ahead"] == 2
+    assert pub3.json()["my_token"]["est_wait_minutes"] == 50
+
+    # 4. Receptionist calls #1 via /queue/next -> #2 (1 ahead) alert still reflects ~40 min
+    nxt = client.post(f"/api/desk/{clinic.id}/queue/next", json={"session_key": "morning"})
+    assert nxt.status_code == 200, nxt.text
+    alerts = {a["token_number"]: a for a in nxt.json()["alerts"]}
+    assert 2 in alerts
+    assert "~40 min" in alerts[2]["message_text"]
+
+
+

@@ -690,6 +690,7 @@ class QueueToken(Base):
     customer_name: Mapped[str] = mapped_column(Text, nullable=False)
     customer_phone: Mapped[str] = mapped_column(Text, nullable=False)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    duration_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     notified_approaching_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

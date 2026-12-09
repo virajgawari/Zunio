@@ -54,6 +54,7 @@ from app.services.gcal import (
 )
 from app.services.notify import build_booking_email, email_configured, send_owner_email
 from app.services.queue import (
+    compute_queue_est_wait,
     find_active_token_for_phone,
     get_queue_snapshot,
     request_token,
@@ -231,6 +232,7 @@ class ExternalTokenRequest(BaseModel):
     customer_phone: str = Field(..., min_length=6, max_length=32)
     session_key: str | None = Field(default=None, max_length=40)
     notes: str | None = Field(default=None, max_length=500)
+    duration_minutes: int | None = Field(default=None, ge=5, le=240)
 
 
 class ExternalTokenResponse(BaseModel):
@@ -347,7 +349,7 @@ async def get_external_booking_config(
             sessions=[ExternalQueueSessionItem(**s) for s in snap.sessions],
             now_serving_number=snap.now_serving.token_number if snap.now_serving else None,
             waiting_count=len(snap.waiting),
-            est_wait_minutes=len(snap.waiting) * snap.avg_token_minutes,
+            est_wait_minutes=compute_queue_est_wait(snap),
             avg_token_minutes=snap.avg_token_minutes,
             queue_paused=snap.queue_paused,
         )
@@ -581,6 +583,7 @@ async def create_external_token(
         session_key=session["key"],
         source="web",
         notes=(payload.notes or "").strip() or f"Booked via {conn.site_name}",
+        duration_minutes=payload.duration_minutes,
     )
     row.website_connection_id = conn.id
     await db.commit()
