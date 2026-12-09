@@ -15,7 +15,8 @@ export default function TermsPage() {
         <>
           <p>
             These terms apply to businesses using {SITE.productName}, a service operated by{" "}
-            {SITE.legalName}. By creating an account you agree to them.
+            {SITE.legalName} (Udyam Registration No. {SITE.udyamNumber}). By creating an account you
+            agree to them.
           </p>
           {isDraft && (
             <div className="mt-4">
@@ -80,7 +81,14 @@ export default function TermsPage() {
       <TrustSection heading="Governing law & contact">
         <p>
           These terms are governed by the laws of India; courts in {SITE.jurisdiction} have
-          jurisdiction. Questions:{" "}
+          jurisdiction.
+        </p>
+        <p className="mt-2">
+          Operated by: {SITE.legalName} (Udyam Registration No.: {SITE.udyamNumber})
+          <br />
+          Registered address: {SITE.address}
+          <br />
+          Email:{" "}
           {SITE.supportEmail ? (
             <a href={`mailto:${SITE.supportEmail}`} className="underline">
               {SITE.supportEmail}
@@ -88,7 +96,11 @@ export default function TermsPage() {
           ) : (
             SUPPORT_CONTACT_TEXT
           )}
-          .
+          <br />
+          Phone:{" "}
+          <a href={`tel:${SITE.supportPhone.replace(/\s+/g, "")}`} className="underline">
+            {SITE.supportPhone}
+          </a>
         </p>
       </TrustSection>
     </TrustPage>

@@ -13,10 +13,10 @@ export default function PrivacyPage() {
       intro={
         <>
           <p>
-            {SITE.productName} is operated by {SITE.legalName} (&quot;we&quot;, &quot;us&quot;).
-            This policy explains what information we handle when a business uses{" "}
-            {SITE.productName}, and when that business&apos;s customers chat with it or book an
-            appointment.
+            {SITE.productName} is operated by {SITE.legalName} (Udyam Registration No.{" "}
+            {SITE.udyamNumber}) (&quot;we&quot;, &quot;us&quot;). This policy explains what
+            information we handle when a business uses {SITE.productName}, and when that
+            business&apos;s customers chat with it or book an appointment.
           </p>
           {isDraft && (
             <div className="mt-4">
@@ -68,11 +68,11 @@ export default function PrivacyPage() {
       <TrustSection heading="Service providers we share data with">
         <p>
           Only as needed to run the service: cloud database hosting (Neon PostgreSQL), AI
-          language-model APIs (Google Gemini, Groq, and OpenRouter) that generate replies, Meta (for
-          WhatsApp messages when connected), transactional email delivery (Resend, for owner
-          notifications and password resets), and payment processors (Razorpay or Dodo Payments for
-          subscriptions). Some providers may process data outside India under appropriate
-          contractual and security safeguards.
+          language-model APIs (OpenAI, Google Gemini, Groq, and OpenRouter) that generate replies,
+          Meta (for WhatsApp messages when connected), transactional email delivery (Resend, for
+          owner notifications and password resets), and payment processors (Razorpay or Dodo
+          Payments for subscriptions). Some providers may process data outside India under
+          appropriate contractual and security safeguards.
         </p>
       </TrustSection>
 
@@ -96,6 +96,8 @@ export default function PrivacyPage() {
 
       <TrustSection heading="Contact & grievances">
         <p>
+          Legal entity: {SITE.legalName} (Udyam Registration No.: {SITE.udyamNumber})
+          <br />
           Email:{" "}
           {SITE.supportEmail ? (
             <a href={`mailto:${SITE.supportEmail}`} className="underline">
@@ -105,9 +107,14 @@ export default function PrivacyPage() {
             SUPPORT_CONTACT_TEXT
           )}
           <br />
+          Phone:{" "}
+          <a href={`tel:${SITE.supportPhone.replace(/\s+/g, "")}`} className="underline">
+            {SITE.supportPhone}
+          </a>
+          <br />
           Grievance officer: {SITE.grievanceOfficer}
           <br />
-          Address: {SITE.address}
+          Registered address: {SITE.address}
         </p>
       </TrustSection>
     </TrustPage>
