@@ -15,8 +15,7 @@ export default function TermsPage() {
         <>
           <p>
             These terms apply to businesses using {SITE.productName}, a service operated by{" "}
-            {SITE.legalName} (Udyam Registration No. {SITE.udyamNumber}). By creating an account you
-            agree to them.
+            {SITE.legalName}. By creating an account you agree to them.
           </p>
           {isDraft && (
             <div className="mt-4">
@@ -84,7 +83,7 @@ export default function TermsPage() {
           jurisdiction.
         </p>
         <p className="mt-2">
-          Operated by: {SITE.legalName} (Udyam Registration No.: {SITE.udyamNumber})
+          Operated by: {SITE.legalName}
           <br />
           Registered address: {SITE.address}
           <br />

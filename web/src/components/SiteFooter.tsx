@@ -81,8 +81,7 @@ export function SiteFooter() {
 
         <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-[#E6DFD5]/80 pt-4 text-[11px] text-[#7D756B]">
           <p>
-            © {new Date().getFullYear()} {SITE.legalName} (Udyam: {SITE.udyamNumber}). All rights
-            reserved.
+            © {new Date().getFullYear()} {SITE.legalName}. All rights reserved.
           </p>
           <p>
             {SITE.address} · {SITE.supportEmail} · {SITE.supportPhone}

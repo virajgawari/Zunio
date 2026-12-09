@@ -1,10 +1,8 @@
 // Business details shown on the trust pages (/privacy, /terms, /pricing) and footer.
-// Defaults are populated from the Udyam Registration Certificate (UDYAM-MH-33-0866139)
-// and can be overridden via NEXT_PUBLIC_* environment variables.
+// Defaults can be overridden via NEXT_PUBLIC_* environment variables.
 export const SITE = {
   productName: "ZeroLeak",
   legalName: process.env.NEXT_PUBLIC_LEGAL_NAME ?? "ZEROLEAK",
-  udyamNumber: process.env.NEXT_PUBLIC_UDYAM_NUMBER ?? "UDYAM-MH-33-0866139",
   address:
     process.env.NEXT_PUBLIC_BUSINESS_ADDRESS ??
     "A-06, Radhe Govind Nagar, Near Motiram Park, B-cabin road, Ambernath, Thane, Maharashtra 421501, India",
