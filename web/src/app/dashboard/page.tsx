@@ -1,6 +1,7 @@
 "use client";
 
 import { Linkify } from "@/components/chat/Linkify";
+import { FormattedChatText } from "@/components/chat/FormattedChatText";
 import { AttachmentCards } from "@/components/chat/AttachmentCards";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -1120,7 +1121,11 @@ function DashboardContent() {
                                 </div>
                               ) : (
                                 <>
-                                  <p className="whitespace-pre-line"><Linkify text={msg.content} /></p>
+                                  {inbound ? (
+                                    <p className="whitespace-pre-line"><Linkify text={msg.content} /></p>
+                                  ) : (
+                                    <FormattedChatText text={msg.content} />
+                                  )}
                                   <AttachmentCards attachments={msg.attachments} />
 
                                   {isDraft && (

@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.booking_agent import run_booking_agent
-from app.agents.critic_agent import enforce_critic_hard_rules, run_critic_agent
+from app.agents.critic_agent import (
+    can_skip_llm_critic,
+    enforce_critic_hard_rules,
+    run_critic_agent,
+)
 from app.agents.rag_agent import (
     product_to_chunk,
     retrieve_tenant_chunks,
@@ -25,6 +31,7 @@ from app.agents.schemas import (
     ActiveAppointmentSummary,
     BookingInput,
     BookingOutput,
+    ChatAttachment,
     ChatTurn,
     CriticInput,
     CriticOutput,
@@ -38,6 +45,7 @@ from app.agents.schemas import (
     ServiceIntakeRule,
     TimeSlot,
 )
+from app.core.config import get_settings
 from app.core.models import (
     Appointment,
     AppointmentStatus,
@@ -63,9 +71,16 @@ from app.services.gcal import (
     resolve_service_duration,
 )
 from app.services import answer_cache
+from app.services.embeddings import get_cached_query_embedding
 from app.services.attachments import build_attachments
 from app.services.business_profile import booking_on, location_point, products_on
-from app.services.queue import request_token, resolve_active_session, summarize_queue_for_ai
+from app.services.queue import (
+    _build_token_card,
+    _tracker_link,
+    request_token,
+    resolve_active_session,
+    summarize_queue_for_ai,
+)
 from app.services.llm_client import MultiProviderLLMClient
 from app.services.usage import usage_context
 
@@ -190,6 +205,66 @@ def _merge_usage(acc: dict[str, int], addition: dict[str, int]) -> None:
         acc[key] = acc.get(key, 0) + int(val)
 
 
+def _trim_history(
+    history: list[ChatTurn], *, max_turns: int, max_chars: int
+) -> list[ChatTurn]:
+    if not history or max_turns <= 0:
+        return []
+    trimmed: list[ChatTurn] = []
+    for turn in history[-max_turns:]:
+        content = (turn.content or "").strip()
+        if len(content) > max_chars:
+            content = content[: max(0, max_chars - 1)].rstrip() + "…"
+        trimmed.append(ChatTurn(role=turn.role, content=content))
+    return trimmed
+
+
+_GREETING_EN_RE = re.compile(
+    r"^(?:hi+|hello+|hey+|good\s+(?:morning|afternoon|evening)|hlo|helo)[!.,\s🙏👋]*$",
+    flags=re.IGNORECASE,
+)
+_GREETING_HINGLISH_RE = re.compile(
+    r"^(?:namaste|namaskar|pranam|ram\s*ram|radhe\s*radhe|jai\s*shri\s*krishna|salam|assalam[\s-]*o?[\s-]*alaikum)[!.,\s🙏👋]*$",
+    flags=re.IGNORECASE,
+)
+_GREETING_DEVANAGARI_RE = re.compile(r"^(?:नमस्ते|नमस्कार|प्रणाम|🙏)[!.,\s🙏👋]*$")
+_ACK_EN_RE = re.compile(
+    r"^(?:thanks|thank\s*you|thx|ty|ok|okay|okie|cool|great|got\s*it|👍|👌)[!.,\s🙏👍👌]*$",
+    flags=re.IGNORECASE,
+)
+_ACK_HINGLISH_RE = re.compile(
+    r"^(?:dhanyawad|dhanyavaad|shukriya|theek\s*hai|thik\s*hai|sahi\s*hai|achha|accha)[!.,\s🙏👍]*$",
+    flags=re.IGNORECASE,
+)
+_ACK_DEVANAGARI_RE = re.compile(r"^(?:धन्यवाद|शुक्रिया|ठीक\s*है|ओके)[!.,\s🙏👍]*$")
+
+
+def _match_fast_path_reply(
+    message_text: str, tenant: Tenant, *, booking_enabled: bool
+) -> tuple[str, str] | None:
+    """Return (kind, reply_text) for pure greetings or acknowledgements; None otherwise."""
+    text = (message_text or "").strip()
+    if not text or len(text) > 40 or "?" in text or any(ch.isdigit() for ch in text):
+        return None
+    biz = (tenant.business_name or "us").strip()
+    if _GREETING_DEVANAGARI_RE.match(text):
+        suffix = " आप किस सेवा, कीमत या बुकिंग के बारे में जानना चाहते हैं?" if booking_enabled else " आप किस सेवा या कीमत के बारे में जानना चाहते हैं?"
+        return ("greeting", f"नमस्ते! **{biz}** में आपका स्वागत है।{suffix}")
+    if _GREETING_HINGLISH_RE.match(text):
+        suffix = " Aap kis service, price ya booking ke baare mein jaanna chahte hain?" if booking_enabled else " Aap kis service ya price ke baare mein jaanna chahte hain?"
+        return ("greeting", f"Namaste! **{biz}** mein aapka swagat hai.{suffix}")
+    if _GREETING_EN_RE.match(text):
+        suffix = " How can I help you today — services, pricing, or booking?" if booking_enabled else " How can I help you today — services, pricing, or details?"
+        return ("greeting", f"Hello! Welcome to **{biz}**.{suffix}")
+    if _ACK_DEVANAGARI_RE.match(text):
+        return ("ack", "धन्यवाद! अगर कोई और सवाल हो तो बेझिझक पूछें।")
+    if _ACK_HINGLISH_RE.match(text):
+        return ("ack", "Aapka swagat hai! Agar koi aur sawal ho toh zaroor poochein.")
+    if _ACK_EN_RE.match(text):
+        return ("ack", "You're welcome! Feel free to ask if you need anything else.")
+    return None
+
+
 def _parse_proposed_slots(raw_slots: list[dict[str, object]] | None) -> list[TimeSlot]:
     parsed: list[TimeSlot] = []
     for item in raw_slots or []:
@@ -243,6 +318,29 @@ async def _default_product_retriever(
     db: AsyncSession, tenant_id: uuid.UUID, query_text: str
 ) -> list:
     return await retrieve_tenant_products(db, tenant_id=tenant_id, query_text=query_text, top_k=4)
+
+
+def _format_local_appointment_times(
+    start_dt: datetime,
+    end_dt: datetime,
+    tz_name: str,
+) -> tuple[str, str, str]:
+    """Convert stored UTC appointment datetimes to tenant-local ISO strings and 12h display text."""
+    try:
+        tz: ZoneInfo | timezone = ZoneInfo((tz_name or "").strip() or "Asia/Kolkata")
+    except ZoneInfoNotFoundError:
+        try:
+            tz = ZoneInfo("Asia/Kolkata")
+        except ZoneInfoNotFoundError:
+            tz = timezone.utc
+
+    aware_start = start_dt if start_dt.tzinfo is not None else start_dt.replace(tzinfo=timezone.utc)
+    aware_end = end_dt if end_dt.tzinfo is not None else end_dt.replace(tzinfo=timezone.utc)
+    local_start = aware_start.astimezone(tz)
+    local_end = aware_end.astimezone(tz)
+    clock = local_start.strftime("%I:%M %p").lstrip("0")
+    display_time = f"{local_start.strftime('%a')}, {local_start.day} {local_start.strftime('%b')} at {clock}"
+    return local_start.isoformat(), local_end.isoformat(), display_time
 
 
 async def process_inbound_message(db: AsyncSession, **kwargs):
@@ -314,11 +412,39 @@ async def _process_inbound_message_impl(
     lead.last_customer_msg_at = now
     history = recent_history or []
     total_usage: dict[str, int] = {}
+    booking = booking_on(tenant)
+
+    # 2c. Deterministic fast-path for pure greetings and acknowledgements (0 LLM calls).
+    if lead.state in (LeadState.NEW, LeadState.QUALIFYING):
+        fast_match = _match_fast_path_reply(message_text, tenant, booking_enabled=booking)
+        if fast_match is not None:
+            fast_kind, fast_reply = fast_match
+            if fast_kind == "greeting" and lead.state == LeadState.NEW:
+                _apply_safe_transition(lead, LeadState.QUALIFYING.value)
+            msg = _record_outbound_message(
+                db,
+                tenant=tenant,
+                lead=lead,
+                content=fast_reply,
+                agent_name="fast_path",
+                cited_chunk_ids=[],
+                critic_verdict="skipped",
+                token_usage={},
+            )
+            await db.flush()
+            return OrchestratorResult(
+                status="replied",
+                reply_text=fast_reply,
+                lead_state=lead.state,
+                critic_verdict="skipped",
+                source_agent="fast_path",
+                outbound_message=msg,
+                token_usage={},
+            )
 
     # 3. Agent 1: Intake & Language Router. Retrieval on the raw message runs concurrently
     # (the router only calls the LLM, so the DB session is free for the retrieval query).
     retriever = chunk_retriever or _default_chunk_retriever
-    booking = booking_on(tenant)
     with_products = products_on(tenant)
     prod_retriever = product_retriever or _default_product_retriever
 
@@ -337,7 +463,7 @@ async def _process_inbound_message_impl(
                 current_state=lead.state.value,  # type: ignore[arg-type]
                 business_name=tenant.business_name,
                 message_text=message_text,
-                recent_history=history,
+                recent_history=_trim_history(history, max_turns=3, max_chars=160),
                 booking_enabled=booking,
                 business_type=getattr(tenant, "business_type", None) or "services",
             ),
@@ -464,12 +590,18 @@ async def _process_inbound_message_impl(
         )
         active_appt = (await db.execute(appt_stmt)).scalar_one_or_none()
         if active_appt is not None:
+            start_iso, end_iso, display_time = _format_local_appointment_times(
+                active_appt.start_time,
+                active_appt.end_time,
+                tenant.timezone or "Asia/Kolkata",
+            )
             active_appointment_summary = ActiveAppointmentSummary(
                 id=active_appt.id,
                 service_name=active_appt.service_name,
-                start_iso=active_appt.start_time.isoformat(),
-                end_iso=active_appt.end_time.isoformat(),
+                start_iso=start_iso,
+                end_iso=end_iso,
                 status=active_appt.status.value,
+                display_time=display_time,
             )
         if is_token_queue:
             queue_summary = await summarize_queue_for_ai(db, tenant)
@@ -507,24 +639,67 @@ async def _process_inbound_message_impl(
         "3_booking" if router_out.target_agent == "3_booking" else "2_rag"
     )
 
-    # Answer cache: only self-contained FAQ/price questions (no history), keyed by the
-    # retrieved-chunk fingerprint so any knowledge edit invalidates automatically.
+    # Answer cache: self-contained FAQ/price questions, keyed by retrieved-chunk fingerprint
+    # so any knowledge edit invalidates automatically (L1 exact -> L1 semantic -> L2 pgvector).
+    settings = get_settings()
     cache_key: str | None = None
     cached_rag: RagOutput | None = None
-    if (
+    semantic_l1_key: str | None = None
+    semantic_db_id: uuid.UUID | None = None
+    query_vec: list[float] | None = None
+    cache_variant = f"b{int(booking)}:{getattr(tenant, 'business_type', None) or 'services'}"
+    cache_eligible = (
         source_agent == "2_rag"
         and router_out.intent == "faq_pricing"
-        and not history
-        and retrieved_chunks
-    ):
+        and bool(retrieved_chunks)
+        and (not history or answer_cache.is_self_contained_query(message_text))
+    )
+    chunk_fp = answer_cache.chunk_fingerprint(retrieved_chunks) if cache_eligible else ""
+    if cache_eligible:
         cache_key = answer_cache.make_key(
             tenant.id,
             router_out.detected_language,
             message_text,
             retrieved_chunks,
-            variant=f"b{int(booking)}",
+            variant=cache_variant,
         )
         cached_rag = answer_cache.get(cache_key)
+        if cached_rag is None and settings.semantic_cache_enabled:
+            query_vec = get_cached_query_embedding(message_text)
+            if query_vec:
+                l1_hit = answer_cache.get_semantic_l1(
+                    tenant_id=tenant.id,
+                    language=router_out.detected_language,
+                    variant=cache_variant,
+                    fingerprint=chunk_fp,
+                    query_embedding=query_vec,
+                    extracted_service=router_out.extracted_service,
+                    threshold=settings.semantic_cache_threshold,
+                )
+                if l1_hit is not None:
+                    semantic_l1_key, cached_rag = l1_hit
+                else:
+                    db_hit = await answer_cache.lookup_semantic_db(
+                        db,
+                        tenant_id=tenant.id,
+                        language=router_out.detected_language,
+                        variant=cache_variant,
+                        fingerprint=chunk_fp,
+                        query_embedding=query_vec,
+                        extracted_service=router_out.extracted_service,
+                        threshold=settings.semantic_cache_threshold,
+                    )
+                    if db_hit is not None:
+                        semantic_db_id, cached_rag = db_hit
+                        semantic_l1_key = answer_cache.put_semantic_l1(
+                            tenant_id=tenant.id,
+                            language=router_out.detected_language,
+                            variant=cache_variant,
+                            fingerprint=chunk_fp,
+                            query_embedding=query_vec,
+                            output=cached_rag,
+                            extracted_service=router_out.extracted_service,
+                        )
     served_from_cache = False
 
     for attempt in range(2):
@@ -544,7 +719,7 @@ async def _process_inbound_message_impl(
                         detected_language=router_out.detected_language,
                         query_text=message_text,
                         retrieved_chunks=retrieved_chunks,
-                        recent_history=history,
+                        recent_history=_trim_history(history, max_turns=4, max_chars=250),
                         booking_enabled=booking,
                         business_type=getattr(tenant, "business_type", None) or "services",
                     ),
@@ -578,7 +753,7 @@ async def _process_inbound_message_impl(
                     available_slots=available_slots,
                     service_chunks=grounding_chunks,
                     service_intake_rules=_parse_intake_rules(tenant.service_intake_rules),
-                    recent_history=history,
+                    recent_history=_trim_history(history, max_turns=6, max_chars=300),
                     message_text=message_text,
                 ),
                 critic_feedback=critic_feedback,
@@ -618,9 +793,20 @@ async def _process_inbound_message_impl(
             grounding_chunks=grounding_chunks,
             available_slots=critic_slots,
         )
-        if served_from_cache or canned_no_context:
-            # Cached answers were already LLM-approved; re-run only the deterministic
-            # price/discount guard against the current chunks.
+        booking_action = (
+            booking_out.action if (source_agent == "3_booking" and booking_out is not None) else None
+        )
+        has_quoted_prices = (
+            bool(rag_out.quoted_prices) if (source_agent == "2_rag" and rag_out is not None) else False
+        )
+        fast_path_critic = can_skip_llm_critic(
+            critic_in,
+            booking_action=booking_action,
+            has_quoted_prices=has_quoted_prices,
+        )
+        if served_from_cache or canned_no_context or fast_path_critic:
+            # Cached, canned, and provably low-risk drafts skip the extra LLM Critic hop
+            # while still running full deterministic price/discount/slot checks.
             last_critic = enforce_critic_hard_rules(
                 critic_in,
                 CriticOutput(
@@ -628,12 +814,18 @@ async def _process_inbound_message_impl(
                     reason=(
                         "Served from approved answer cache."
                         if served_from_cache
-                        else "Canned handover reply; deterministic checks only."
+                        else (
+                            "Canned handover reply; deterministic checks only."
+                            if canned_no_context
+                            else "Low-risk reply; deterministic Critic checks only."
+                        )
                     ),
                 ),
             )
             if not last_critic.approved and served_from_cache:
                 answer_cache.evict(cache_key)
+                answer_cache.evict_semantic_l1(semantic_l1_key)
+                await answer_cache.evict_semantic_db(db, semantic_db_id)
                 cached_rag = None
         else:
             critic_res = await run_critic_agent(critic_in, llm_client=llm_client)
@@ -644,13 +836,39 @@ async def _process_inbound_message_impl(
             if (
                 source_agent == "2_rag"
                 and rag_out is not None
-                and cache_key is not None
+                and cache_eligible
                 and not served_from_cache
                 and rag_out.has_sufficient_context
                 and rag_out.suggested_next_state != "ESCALATED"
             ):
                 answer_cache.put(cache_key, rag_out)
+                if settings.semantic_cache_enabled:
+                    if query_vec is None:
+                        query_vec = get_cached_query_embedding(message_text)
+                    if query_vec:
+                        answer_cache.put_semantic_l1(
+                            tenant_id=tenant.id,
+                            language=router_out.detected_language,
+                            variant=cache_variant,
+                            fingerprint=chunk_fp,
+                            query_embedding=query_vec,
+                            output=rag_out,
+                            extracted_service=router_out.extracted_service,
+                        )
+                        await answer_cache.store_semantic_db(
+                            db,
+                            tenant_id=tenant.id,
+                            language=router_out.detected_language,
+                            variant=cache_variant,
+                            fingerprint=chunk_fp,
+                            normalized_query=answer_cache.normalize_query(message_text),
+                            query_embedding=query_vec,
+                            output=rag_out,
+                            extracted_service=router_out.extracted_service,
+                            ttl_days=settings.semantic_cache_ttl_days,
+                        )
             appointment: Appointment | None = None
+            created_token_card: ChatAttachment | None = None
 
             if source_agent == "2_rag" and rag_out is not None:
                 if keep_chat_open:
@@ -732,7 +950,7 @@ async def _process_inbound_message_impl(
                             token_notes = f"{svc_name} · {booking_out.selected_slot.start_iso}"
                             if intake_notes_clean:
                                 token_notes = f"{token_notes} · {intake_notes_clean}"
-                            await request_token(
+                            created_token = await request_token(
                                 db,
                                 tenant,
                                 customer_name=lead.customer_name or "Customer",
@@ -741,6 +959,15 @@ async def _process_inbound_message_impl(
                                 source="web" if lead.customer_phone.startswith("web_") else "whatsapp",
                                 lead_id=lead.id,
                                 notes=token_notes,
+                            )
+                            tracker_url = _tracker_link(tenant, settings.web_base_url) or None
+                            created_token_card = ChatAttachment.model_validate(
+                                _build_token_card(
+                                    tenant,
+                                    created_token,
+                                    session_label=active_sess["label"],
+                                    link=tracker_url,
+                                )
                             )
                         lead.proposed_slots = []
                         _apply_safe_transition(lead, "BOOKED")
@@ -789,6 +1016,8 @@ async def _process_inbound_message_impl(
                     asks_product=router_out.asks_product,
                     asks_location=router_out.asks_location,
                 )
+            if created_token_card is not None:
+                cards.append(created_token_card)
             msg = _record_outbound_message(
                 db,
                 tenant=tenant,

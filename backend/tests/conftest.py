@@ -53,5 +53,12 @@ def _reset_rate_limiter() -> None:
     rate_limiter.reset()
 
 
+@pytest.fixture(autouse=True)
+def _reset_llm_provider_health() -> None:
+    from app.services.llm_client import reset_provider_health
+
+    reset_provider_health()
+
+
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "real_quota: use the real reply-count query")

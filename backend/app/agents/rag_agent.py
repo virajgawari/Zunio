@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.schemas import RagInput, RagOutput, RetrievedChunk
+from app.core.config import get_settings
 from app.services.embeddings import embed_query
 from app.services.ingestion import search_knowledge_chunks
 from app.services.llm_client import LLMResult, MultiProviderLLMClient, get_llm_client
@@ -40,6 +41,12 @@ STRICT ZERO-HALLUCINATION RULES:
 10. BESTSELLERS: never claim a product is the most popular, famous, best-selling or a favourite unless a retrieved chunk explicitly says so. If the customer asks for the popular/famous/best-selling product and no chunk says so, say honestly that you can't single out one bestseller, briefly name a few real items or categories from `retrieved_chunks`, tell them the items shown below are from the catalogue, and offer to help pick one by budget or occasion. Keep `has_sufficient_context = true` when the catalogue gives you items to show.
 11. ALWAYS write times in 12-hour AM/PM clock format (e.g., "10:00 AM – 8:00 PM", "2:30 PM") — NEVER use 24-hour time (like "14:00" or "20:00").
 12. Address the user naturally for this business — NEVER call them a "patient" unless the business is explicitly a medical or dental clinic.
+
+FORMATTING & PRESENTATION:
+- Keep replies warm, scannable, and concise (typically 2–5 lines unless the customer asks for a full menu/list).
+- When listing 2 or more services, prices, or hours, use clean bullet points (e.g., `- **Service Name** — ₹500 (30 min)`).
+- Put key facts (**service names**, **prices**, **timings**) in `**bold**` so customers can scan them at a glance.
+- Separate the main answer and your closing follow-up/booking question with a blank line.
 """
 
 
@@ -81,7 +88,7 @@ async def retrieve_tenant_chunks(
         query_embedding=query_vec,
         top_k=top_k,
     )
-    return [
+    chunks = [
         RetrievedChunk(
             chunk_id=chunk.id,
             source_label=chunk.source_label,
@@ -91,6 +98,9 @@ async def retrieve_tenant_chunks(
         )
         for chunk, similarity in matches
     ]
+    min_sim = get_settings().rag_min_similarity
+    filtered = [c for c in chunks if c.similarity >= min_sim]
+    return filtered if filtered else chunks
 
 
 def product_to_chunk(product, similarity: float) -> RetrievedChunk:
@@ -156,11 +166,11 @@ async def run_rag_agent(
         )
 
     client = llm_client or get_llm_client()
-    request_obj = payload.model_dump(mode="json")
+    request_obj = payload.model_dump(mode="json", exclude_none=True)
     if critic_feedback:
         request_obj["critic_correction_instruction"] = critic_feedback
 
-    user_prompt = json.dumps(request_obj, ensure_ascii=False)
+    user_prompt = json.dumps(request_obj, ensure_ascii=False, separators=(",", ":"))
     result = await client.generate_structured(
         tier="reasoning",
         system_prompt=RAG_SYSTEM_PROMPT,

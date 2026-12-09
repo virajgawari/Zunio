@@ -334,6 +334,34 @@ async def test_cloud_api_alert_dispatch_when_connected() -> None:
     assert "Token #1" in sent_calls[0]["body"]
 
 
+@pytest.mark.asyncio
+async def test_dispatch_queue_whatsapp_decrypts_encrypted_token() -> None:
+    from app.core.config import get_settings
+    from app.core.security import encrypt_token
+
+    clinic = _make_clinic()
+    clinic.whatsapp_phone_id = "123456789"
+    clinic.whatsapp_access_token = encrypt_token("EAAB-plain-meta-token", get_settings())
+
+    seen_tokens: list[str] = []
+
+    class _FakeWAClient:
+        async def send_text_message(
+            self, *, phone_number_id: str, access_token: str, to_phone: str, body: str
+        ) -> str:
+            seen_tokens.append(access_token)
+            return "wamid.decrypted"
+
+    sent, _ = await queue_svc.dispatch_queue_whatsapp(
+        clinic,
+        "+919820099999",
+        "Token #1 ready",
+        whatsapp_client=_FakeWAClient(),  # type: ignore[arg-type]
+    )
+    assert sent is True
+    assert seen_tokens == ["EAAB-plain-meta-token"]
+
+
 # ---------------------------------------------------------------------------
 # Day Calendar & Pending Approval Appointments
 # ---------------------------------------------------------------------------
@@ -418,11 +446,14 @@ async def test_orchestrator_token_queue_creates_pending_token() -> None:
                     token_usage={},
                 )
             if response_schema is BookingOutput:
+                import json
                 from app.agents.schemas import TimeSlot
 
+                prompt_data = json.loads(kwargs["user_prompt"])
+                first_slot = prompt_data["available_slots"][0]
                 now_slot = TimeSlot(
-                    start_iso="2026-12-08T10:00:00+05:30",
-                    end_iso="2026-12-08T10:30:00+05:30",
+                    start_iso=first_slot["start_iso"],
+                    end_iso=first_slot["end_iso"],
                 )
                 return LLMResult(
                     data=BookingOutput(
@@ -462,6 +493,9 @@ async def test_orchestrator_token_queue_creates_pending_token() -> None:
     assert db.tokens[0].status == QueueTokenStatus.PENDING_APPROVAL.value
     assert db.tokens[0].token_number is None
     assert db.tokens[0].source == "whatsapp"
+    token_cards = [a for a in res.attachments if a.type == "token"]
+    assert len(token_cards) == 1
+    assert token_cards[0].url is not None and f"/q/{clinic.public_slug}" in token_cards[0].url
 
 
 @pytest.mark.asyncio

@@ -63,6 +63,11 @@ def test_effective_contact_phone_ignores_web_visitor_key() -> None:
     assert effective_contact_phone(lead) is None
 
 
+def test_effective_contact_phone_accepts_whatsapp_digits_only_session_key() -> None:
+    lead = SimpleNamespace(customer_phone="919271924497", contact_phone=None)
+    assert effective_contact_phone(lead) == "+919271924497"
+
+
 # --------------------------------------------------------------------------- contact gate
 
 _SLOT = TimeSlot(start_iso="2026-12-10T10:00:00+05:30", end_iso="2026-12-10T10:30:00+05:30")

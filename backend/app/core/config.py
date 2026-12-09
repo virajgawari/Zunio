@@ -45,7 +45,8 @@ class Settings(BaseSettings):
     database_migration_url: str = ""
 
     # Multi-Provider LLM Fallback Chain
-    llm_fallback_order: str = "gemini,groq,openrouter"
+    llm_fallback_order: str = "openai,gemini,groq,openrouter"
+    llm_circuit_breaker_seconds: int = 60
 
     # 1. Google Gemini (Primary)
     gemini_api_key: str = ""
@@ -53,13 +54,14 @@ class Settings(BaseSettings):
     gemini_reasoning_model: str = "gemini-3.8-flash"
     gemini_embedding_model: str = "gemini-embedding-001"
     gemini_embedding_dim: int = 768
+    gemini_timeout_ms: int = 12000
 
     # 2. Groq (Fallback 1 — OpenAI-compatible)
     groq_api_key: str = ""
     groq_base_url: str = "https://api.groq.com/openai/v1"
     groq_fast_model: str = "openai/gpt-oss-20b"
     groq_reasoning_model: str = "openai/gpt-oss-120b"
-    groq_max_tokens: int = 768
+    groq_max_tokens: int = 1536
 
     # 3. OpenRouter (Fallback 2 — Free tier OpenAI-compatible)
     openrouter_api_key: str = ""
@@ -67,6 +69,24 @@ class Settings(BaseSettings):
     openrouter_fast_model: str = "openrouter/free"
     openrouter_reasoning_model: str = "openrouter/free"
     openrouter_max_tokens: int = 1024
+
+    # 4. OpenAI (Primary in Option 2B)
+    openai_api_key: str = ""
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_fast_model: str = "gpt-5-nano"
+    openai_reasoning_model: str = "gpt-5-mini"
+    openai_fast_reasoning_effort: str = "minimal"
+    openai_reasoning_effort: str = "low"
+    openai_max_tokens: int = 1536
+    openai_embedding_model: str = "text-embedding-3-small"
+    openai_embedding_dim: int = 768
+    embedding_provider: str = "openai"
+
+    # Semantic Answer Cache & RAG Filtering
+    semantic_cache_enabled: bool = True
+    semantic_cache_threshold: float = 0.90
+    semantic_cache_ttl_days: int = 14
+    rag_min_similarity: float = 0.30
 
     # Website crawler + geocoding (OpenStreetMap Nominatim; keep the usage policy: 1 req/s, real UA)
     crawler_user_agent: str = "ZeroLeakageBot/1.0 (website sync for business owners)"

@@ -22,7 +22,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.schemas import ChatAttachment
+from app.core.config import get_settings
 from app.core.models import Message, MessageDirection, QueueToken, QueueTokenStatus, Tenant
+from app.core.security import decrypt_token
 from app.services.whatsapp_v4 import WhatsAppCloudClient, normalize_phone_digits
 
 logger = logging.getLogger(__name__)
@@ -167,10 +169,11 @@ async def dispatch_queue_whatsapp(
         return False, wa_url
 
     client = whatsapp_client or WhatsAppCloudClient()
+    access_token = decrypt_token(token, get_settings())
     try:
         await client.send_text_message(
             phone_number_id=phone_id,
-            access_token=token,
+            access_token=access_token,
             to_phone=to_phone,
             body=text,
         )

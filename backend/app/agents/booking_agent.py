@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
+from datetime import datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.agents.schemas import (
     BookingInput,
@@ -58,8 +61,14 @@ RESPONSIBILITIES:
    - Set `action = "confirm_booking"`, set `selected_slot` to the exact matching `TimeSlot`, set `next_state = "BOOKED"`.
    - Extract `service_name`, `customer_name` (if provided), `intake_notes` (if intake rules applied), and `quoted_price` (ONLY if explicitly present in `service_chunks`; otherwise null).
 6. Cancel an existing booking:
-   - If the customer asks to cancel their appointment and `active_appointment` is NOT null: set `action = "cancel_booking"`, `next_state = "QUALIFYING"`, `selected_slot = null`, `newly_proposed_slots = []`, clearly confirm in `draft_reply` that their appointment (`active_appointment.service_name` at its scheduled time) has been cancelled, and invite them to message anytime to rebook.
+   - If the customer asks to cancel their appointment and `active_appointment` is NOT null: set `action = "cancel_booking"`, `next_state = "QUALIFYING"`, `selected_slot = null`, `newly_proposed_slots = []`. When `active_appointment.display_time` is provided, ALWAYS quote `active_appointment.display_time` verbatim in `draft_reply` (never convert or recalculate from ISO timestamps). Confirm that their appointment (`active_appointment.service_name` on `active_appointment.display_time`) is cancelled, and invite them to message anytime to rebook.
    - If the customer asks to cancel but `active_appointment` IS null: set `action = "ask_details"`, `next_state = "QUALIFYING"`, and politely let them know there is no active upcoming appointment found in this chat.
+
+FORMATTING & PRESENTATION:
+- Keep messages short, warm, and easy to scan on mobile.
+- Use clean line breaks and bullet points (`- `) when listing available slots or confirming booking/cancellation details.
+- Put key details (**service name**, **date**, and **12-hour AM/PM time**) in `**bold**` (e.g., `Your **Haircut** appointment on **Wed, 9 Dec at 6:00 PM** is confirmed!`).
+- Separate the main update and the next-step question with a blank line.
 
 STRICT HARD RULES:
 - NEVER invent a time slot not present verbatim in `available_slots` or `proposed_slots`.
@@ -68,8 +77,28 @@ STRICT HARD RULES:
 - Cite every chunk UUID used from `service_chunks` in `cited_chunk_ids`.
 - If no open slots are available to propose or confirm, set `action = "escalate"` and `next_state = "ESCALATED"`, politely letting the customer know the team will confirm a slot shortly.
 - ALWAYS write times in 12-hour AM/PM clock format (e.g., "2:00 PM", "10:30 AM") in `draft_reply` — NEVER use 24-hour time (like "14:00" or "17:30").
+- When writing slot dates/weekdays/times in `draft_reply`, ALWAYS copy the exact weekday, date, and 12-hour time from `slot_labels` — NEVER calculate weekday names yourself from ISO dates.
 - Address the user naturally for this business (ask for "your name" and refer to them as a customer/guest — NEVER call them a "patient" unless the business is explicitly a medical or dental clinic).
 """
+
+
+_CLOCK_RE = re.compile(r"\b\d{1,2}:\d{2}\s*(?:am|pm)\b", flags=re.IGNORECASE)
+
+CANCEL_CONFIRM_TEMPLATE: dict[LanguageCode, str] = {
+    "en": "Your **{service}** appointment on **{display_time}** has been cancelled.\n\nPlease message anytime if you would like to rebook.",
+    "hi": "**{display_time}** के लिए आपकी **{service}** अपॉइंटमेंट रद्द कर दी गई है।\n\nअगर आप दोबारा बुक करना चाहें तो कभी भी मैसेज करें।",
+    "mr": "**{display_time}** ची तुमची **{service}** अपॉइंटमेंट रद्द करण्यात आली आहे.\n\nपुन्हा बुक करायची असल्यास कधीही मेसेज करा.",
+    "hinglish": "Aapki **{service}** appointment (**{display_time}**) cancel kar di gayi hai.\n\nDobara book karna ho toh kabhi bhi message kar sakte hain.",
+}
+
+
+def _build_cancel_confirmation(
+    language: LanguageCode,
+    service_name: str,
+    display_time: str,
+) -> str:
+    tpl = CANCEL_CONFIRM_TEMPLATE.get(language, CANCEL_CONFIRM_TEMPLATE["en"])
+    return tpl.format(service=service_name, display_time=display_time)
 
 
 def _slot_key(slot: TimeSlot) -> tuple[str, str]:
@@ -243,8 +272,25 @@ def enforce_booking_hard_rules(payload: BookingInput, output: BookingOutput) -> 
                     "next_state": "QUALIFYING",
                 }
             )
+        draft = output.draft_reply
+        display_time = payload.active_appointment.display_time
+        if display_time:
+            expected_clocks = _CLOCK_RE.findall(display_time.lower())
+            draft_clocks = _CLOCK_RE.findall((draft or "").lower())
+            has_mismatch = bool(
+                expected_clocks
+                and draft_clocks
+                and not any(c in expected_clocks for c in draft_clocks)
+            )
+            if not (draft or "").strip() or has_mismatch:
+                draft = _build_cancel_confirmation(
+                    payload.detected_language,
+                    payload.active_appointment.service_name,
+                    display_time,
+                )
         return output.model_copy(
             update={
+                "draft_reply": draft,
                 "selected_slot": None,
                 "newly_proposed_slots": [],
                 "cited_chunk_ids": filtered_citations,
@@ -275,6 +321,23 @@ def enforce_booking_hard_rules(payload: BookingInput, output: BookingOutput) -> 
     )
 
 
+def _format_slot_label(slot: TimeSlot, tz_name: str) -> str:
+    """Format a TimeSlot in the tenant's timezone with exact weekday so the LLM never guesses."""
+    try:
+        tz = ZoneInfo(tz_name or "Asia/Kolkata")
+    except ZoneInfoNotFoundError:
+        tz = ZoneInfo("Asia/Kolkata")
+    try:
+        start_dt = datetime.fromisoformat(slot.start_iso).astimezone(tz)
+        end_dt = datetime.fromisoformat(slot.end_iso).astimezone(tz)
+        day_str = start_dt.strftime("%a, %d %b")
+        start_t = start_dt.strftime("%I:%M %p").lstrip("0")
+        end_t = end_dt.strftime("%I:%M %p").lstrip("0")
+        return f"{day_str}, {start_t} - {end_t}"
+    except ValueError:
+        return f"{slot.start_iso} - {slot.end_iso}"
+
+
 async def run_booking_agent(
     payload: BookingInput,
     *,
@@ -283,11 +346,27 @@ async def run_booking_agent(
 ) -> LLMResult[BookingOutput]:
     """Run Agent 3 (Qualifier & Slot-Booking) on the reasoning model tier."""
     client = llm_client or get_llm_client()
-    request_obj = payload.model_dump(mode="json")
+    request_obj = payload.model_dump(mode="json", exclude_none=True)
+    seen_slots: set[tuple[str, str]] = set()
+    slot_labels: list[dict[str, str]] = []
+    for slot in (*payload.proposed_slots, *payload.available_slots):
+        key = _slot_key(slot)
+        if key in seen_slots:
+            continue
+        seen_slots.add(key)
+        slot_labels.append(
+            {
+                "start_iso": slot.start_iso,
+                "end_iso": slot.end_iso,
+                "label": _format_slot_label(slot, payload.timezone),
+            }
+        )
+    if slot_labels:
+        request_obj["slot_labels"] = slot_labels
     if critic_feedback:
         request_obj["critic_correction_instruction"] = critic_feedback
 
-    user_prompt = json.dumps(request_obj, ensure_ascii=False)
+    user_prompt = json.dumps(request_obj, ensure_ascii=False, separators=(",", ":"))
     result = await client.generate_structured(
         tier="reasoning",
         system_prompt=BOOKING_SYSTEM_PROMPT,

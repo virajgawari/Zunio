@@ -551,3 +551,30 @@ ALTER TABLE appointments
 
 ALTER TABLE queue_tokens
     ADD COLUMN IF NOT EXISTS website_connection_id UUID REFERENCES website_connections(id) ON DELETE SET NULL;
+
+-- -----------------------------------------------------------------------------
+-- 11. Semantic Answer Cache (Tenant-Scoped pgvector L2 Cache)
+-- -----------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS semantic_answer_cache (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id           UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    language            TEXT NOT NULL,
+    variant             TEXT NOT NULL DEFAULT '',
+    chunk_fingerprint   TEXT NOT NULL,
+    extracted_service   TEXT,
+    normalized_query    TEXT NOT NULL,
+    query_embedding     vector(768) NOT NULL,
+    response_json       TEXT NOT NULL,
+    hit_count           INTEGER NOT NULL DEFAULT 0,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_hit_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at          TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_semantic_cache_lookup
+    ON semantic_answer_cache (tenant_id, language, variant, chunk_fingerprint);
+
+CREATE INDEX IF NOT EXISTS idx_semantic_cache_embedding_hnsw
+    ON semantic_answer_cache
+    USING hnsw (query_embedding vector_cosine_ops);

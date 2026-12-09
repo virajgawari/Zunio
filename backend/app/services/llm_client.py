@@ -83,6 +83,42 @@ def _dedupe_models(models: list[str]) -> list[str]:
 _HTTP: httpx.AsyncClient | None = None
 _HTTP_LOOP: asyncio.AbstractEventLoop | None = None
 
+_DEAD_MODELS: set[tuple[str, str]] = set()
+_COOLDOWN_UNTIL: dict[tuple[str, str], float] = {}
+_NO_THINKING_MODELS: set[str] = set()
+
+
+def reset_provider_health() -> None:
+    """Clear in-process model dead-list and cooldowns (primarily for tests)."""
+    _DEAD_MODELS.clear()
+    _COOLDOWN_UNTIL.clear()
+    _NO_THINKING_MODELS.clear()
+
+
+def _is_model_healthy(provider: str, model: str) -> bool:
+    key = (provider, model)
+    if key in _DEAD_MODELS:
+        return False
+    until = _COOLDOWN_UNTIL.get(key)
+    if until is None:
+        return True
+    if time.monotonic() >= until:
+        _COOLDOWN_UNTIL.pop(key, None)
+        return True
+    return False
+
+
+def _record_model_failure(provider: str, model: str, exc: Exception, cooldown_seconds: int) -> None:
+    msg = str(exc).lower()
+    if "404" in msg or "model_not_found" in msg or "does not exist" in msg:
+        _DEAD_MODELS.add((provider, model))
+    elif any(
+        tok in msg
+        for tok in ("503", "504", "429", "deadline_exceeded", "unavailable", "timed out", "timeout")
+    ):
+        if cooldown_seconds > 0:
+            _COOLDOWN_UNTIL[(provider, model)] = time.monotonic() + cooldown_seconds
+
 
 def _shared_http() -> httpx.AsyncClient:
     """One pooled client per event loop: skips a TLS handshake on every LLM call."""
@@ -105,7 +141,7 @@ class MultiProviderLLMClient:
         if self._gemini_client is None:
             self._gemini_client = genai.Client(
                 api_key=self.settings.gemini_api_key,
-                http_options=types.HttpOptions(timeout=12000),
+                http_options=types.HttpOptions(timeout=max(self.settings.gemini_timeout_ms, 10000)),
             )
         return self._gemini_client
 
@@ -128,6 +164,12 @@ class MultiProviderLLMClient:
                 if tier == "fast"
                 else self.settings.openrouter_reasoning_model
             )
+        if provider == "openai":
+            return (
+                self.settings.openai_fast_model
+                if tier == "fast"
+                else self.settings.openai_reasoning_model
+            )
         raise ValueError(f"Unknown LLM provider: {provider}")
 
     def _call_gemini_sync(
@@ -140,16 +182,32 @@ class MultiProviderLLMClient:
         temperature: float,
     ) -> LLMResult[T]:
         client = self._get_gemini_client()
-        response = client.models.generate_content(
-            model=model,
-            contents=user_prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=system_prompt,
-                temperature=temperature,
-                response_mime_type="application/json",
-                response_schema=response_schema,
-            ),
-        )
+        config_kwargs: dict[str, object] = {
+            "system_instruction": system_prompt,
+            "temperature": temperature,
+            "response_mime_type": "application/json",
+            "response_schema": response_schema,
+        }
+        use_thinking_zero = hasattr(types, "ThinkingConfig") and model not in _NO_THINKING_MODELS
+        if use_thinking_zero:
+            config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+        try:
+            response = client.models.generate_content(
+                model=model,
+                contents=user_prompt,
+                config=types.GenerateContentConfig(**config_kwargs),
+            )
+        except Exception as exc:
+            if use_thinking_zero and "thinking" in str(exc).lower():
+                _NO_THINKING_MODELS.add(model)
+                config_kwargs.pop("thinking_config", None)
+                response = client.models.generate_content(
+                    model=model,
+                    contents=user_prompt,
+                    config=types.GenerateContentConfig(**config_kwargs),
+                )
+            else:
+                raise
         raw_text = (response.text or "").strip()
         if not raw_text:
             raise LLMProviderError("gemini", "Empty response from Gemini.")
@@ -163,12 +221,15 @@ class MultiProviderLLMClient:
                 "completion_tokens": int(getattr(meta, "candidates_token_count", 0) or 0),
                 "total_tokens": int(getattr(meta, "total_token_count", 0) or 0),
             }
+            cached_toks = int(getattr(meta, "cached_content_token_count", 0) or 0)
+            if cached_toks > 0:
+                usage["cached_tokens"] = cached_toks
         return LLMResult(data=parsed, provider="gemini", model=model, token_usage=usage)
 
     async def _call_openai_compat(
         self,
         *,
-        provider: Literal["groq", "openrouter"],
+        provider: Literal["openai", "groq", "openrouter"],
         api_key: str,
         base_url: str,
         model: str,
@@ -177,6 +238,7 @@ class MultiProviderLLMClient:
         user_prompt: str,
         response_schema: type[T],
         temperature: float,
+        reasoning_effort: str | None = None,
     ) -> LLMResult[T]:
         schema_json = json.dumps(response_schema.model_json_schema(), ensure_ascii=False)
         enforced_system = (
@@ -194,16 +256,26 @@ class MultiProviderLLMClient:
             headers["HTTP-Referer"] = self.settings.app_base_url
             headers["X-Title"] = "Zero-Leakage WhatsApp Lead SaaS"
 
-        payload = {
+        is_openai_reasoning = provider == "openai" and model.startswith(
+            ("gpt-5", "o1", "o3", "o4")
+        )
+        payload: dict[str, object] = {
             "model": model,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": enforced_system},
                 {"role": "user", "content": user_prompt},
             ],
         }
+        if is_openai_reasoning:
+            payload["max_completion_tokens"] = max_tokens
+            if reasoning_effort:
+                payload["reasoning_effort"] = reasoning_effort
+        else:
+            payload["temperature"] = temperature
+            payload["max_tokens"] = max_tokens
+            if provider == "groq" and model.startswith("openai/gpt-oss"):
+                payload["reasoning_effort"] = "low"
 
         url = f"{base_url.rstrip('/')}/chat/completions"
         resp = await _shared_http().post(url, headers=headers, json=payload)
@@ -230,12 +302,16 @@ class MultiProviderLLMClient:
             "completion_tokens": int(raw_usage.get("completion_tokens", 0) or 0),
             "total_tokens": int(raw_usage.get("total_tokens", 0) or 0),
         }
+        prompt_details = raw_usage.get("prompt_tokens_details") or {}
+        cached_tokens = int(prompt_details.get("cached_tokens", 0) or 0)
+        if cached_tokens > 0:
+            usage["cached_tokens"] = cached_tokens
         return LLMResult(data=parsed, provider=provider, model=model, token_usage=usage)
 
     async def _call_openai_compat_with_fallback(
         self,
         *,
-        provider: Literal["groq", "openrouter"],
+        provider: Literal["openai", "groq", "openrouter"],
         api_key: str,
         base_url: str,
         candidate_models: list[str],
@@ -244,9 +320,13 @@ class MultiProviderLLMClient:
         user_prompt: str,
         response_schema: type[T],
         temperature: float,
+        reasoning_effort: str | None = None,
     ) -> LLMResult[T]:
+        healthy = [m for m in candidate_models if _is_model_healthy(provider, m)]
+        if not healthy:
+            raise LLMProviderError(provider, "All candidate models in cooldown or unavailable.")
         last_exc: Exception | None = None
-        for idx, candidate in enumerate(candidate_models):
+        for idx, candidate in enumerate(healthy):
             try:
                 return await self._call_openai_compat(
                     provider=provider,
@@ -258,20 +338,24 @@ class MultiProviderLLMClient:
                     user_prompt=user_prompt,
                     response_schema=response_schema,
                     temperature=temperature,
+                    reasoning_effort=reasoning_effort,
                 )
             except Exception as exc:
                 last_exc = exc
+                _record_model_failure(
+                    provider, candidate, exc, self.settings.llm_circuit_breaker_seconds
+                )
                 if isinstance(exc, LLMProviderError) and (
                     "HTTP 401" in str(exc) or "HTTP 403" in str(exc)
                 ):
                     raise
-                if idx + 1 < len(candidate_models):
+                if idx + 1 < len(healthy):
                     logger.warning(
                         "%s model '%s' failed (%s); falling back to '%s'",
                         provider,
                         candidate,
                         exc,
-                        candidate_models[idx + 1],
+                        healthy[idx + 1],
                     )
         if isinstance(last_exc, LLMProviderError):
             raise last_exc
@@ -295,8 +379,11 @@ class MultiProviderLLMClient:
             candidate_models = [model]
             if tier == "reasoning" and self.settings.gemini_fast_model != model:
                 candidate_models.append(self.settings.gemini_fast_model)
+            healthy = [m for m in candidate_models if _is_model_healthy("gemini", m)]
+            if not healthy:
+                raise LLMProviderError("gemini", "All Gemini candidate models in cooldown.")
             last_exc: Exception | None = None
-            for idx, candidate in enumerate(candidate_models):
+            for idx, candidate in enumerate(healthy):
                 try:
                     return await asyncio.to_thread(
                         self._call_gemini_sync,
@@ -308,12 +395,15 @@ class MultiProviderLLMClient:
                     )
                 except Exception as exc:
                     last_exc = exc
-                    if idx + 1 < len(candidate_models):
+                    _record_model_failure(
+                        "gemini", candidate, exc, self.settings.llm_circuit_breaker_seconds
+                    )
+                    if idx + 1 < len(healthy):
                         logger.warning(
                             "Gemini model '%s' failed (%s); falling back to '%s'",
                             candidate,
                             exc,
-                            candidate_models[idx + 1],
+                            healthy[idx + 1],
                         )
             if isinstance(last_exc, LLMProviderError):
                 raise last_exc
@@ -356,6 +446,28 @@ class MultiProviderLLMClient:
                 user_prompt=user_prompt,
                 response_schema=response_schema,
                 temperature=temperature,
+            )
+
+        if provider == "openai":
+            if not _is_configured(self.settings.openai_api_key):
+                raise LLMProviderError("openai", "OPENAI_API_KEY not configured.")
+            candidate_models = _dedupe_models([model, self.settings.openai_fast_model])
+            effort = (
+                self.settings.openai_fast_reasoning_effort
+                if tier == "fast"
+                else self.settings.openai_reasoning_effort
+            )
+            return await self._call_openai_compat_with_fallback(
+                provider="openai",
+                api_key=self.settings.openai_api_key,
+                base_url=self.settings.openai_base_url,
+                candidate_models=candidate_models,
+                max_tokens=self.settings.openai_max_tokens,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                response_schema=response_schema,
+                temperature=temperature,
+                reasoning_effort=effort,
             )
 
         raise LLMProviderError(provider, f"Unsupported provider '{provider}'.")

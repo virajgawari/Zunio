@@ -116,7 +116,11 @@ async def run_router_agent(
 ) -> LLMResult[RouterOutput]:
     """Run Agent 1 (Intake & Language Router) using the fast model tier."""
     client = llm_client or get_llm_client()
-    user_prompt = json.dumps(payload.model_dump(mode="json"), ensure_ascii=False)
+    user_prompt = json.dumps(
+        payload.model_dump(mode="json", exclude_none=True),
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
 
     result = await client.generate_structured(
         tier="fast",

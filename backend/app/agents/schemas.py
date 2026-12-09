@@ -153,6 +153,7 @@ class ActiveAppointmentSummary(BaseModel):
     start_iso: str
     end_iso: str
     status: str
+    display_time: str | None = None
 
 
 class BookingInput(BaseModel):

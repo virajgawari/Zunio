@@ -163,7 +163,7 @@ class WhatsAppCloudClient:
             "recipient_type": "individual",
             "to": normalize_phone_digits(to_phone),
             "type": "text",
-            "text": {"preview_url": False, "body": body},
+            "text": {"preview_url": ("http://" in body or "https://" in body), "body": body},
         }
         started = time.monotonic()
         try:
@@ -192,6 +192,32 @@ class WhatsAppCloudClient:
         )
         messages = res.get("messages") or []
         return str(messages[0]["id"]) if messages and "id" in messages[0] else None
+
+    async def send_typing_indicator(
+        self,
+        *,
+        phone_number_id: str,
+        access_token: str,
+        message_id: str,
+    ) -> bool:
+        """Mark inbound message as read and display WhatsApp typing indicator until reply is sent."""
+        url = f"{GRAPH_API_BASE}/{self.settings.whatsapp_api_version}/{phone_number_id}/messages"
+        payload = {
+            "messaging_product": "whatsapp",
+            "status": "read",
+            "message_id": message_id,
+            "typing_indicator": {"type": "text"},
+        }
+        res = await self._request(
+            "POST",
+            url,
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json",
+            },
+            json_body=payload,
+        )
+        return bool(res.get("success", True))
 
     async def subscribe_waba(self, *, waba_id: str, access_token: str) -> bool:
         """Subscribe this app to a WABA so its inbound messages reach our webhook."""

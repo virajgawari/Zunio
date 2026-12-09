@@ -89,10 +89,10 @@ def attachments_as_text(attachments: list[ChatAttachment | dict[str, Any]]) -> s
             elif where:
                 lines.append(where.strip())
         elif card.type == "token":
-            num = f"Token #{card.token_number}" if card.token_number is not None else "Token"
+            num = f"Token #{card.token_number}" if card.token_number is not None else "Token Request (Pending Approval)"
             header = f"{num} - {card.title}" if card.title else num
             info = f"\n{card.appointment_info}" if card.appointment_info else ""
-            url = f"\n{card.url}" if card.url else ""
+            url = f"\nTrack your token live: {card.url}" if card.url else ""
             lines.append(f"{header}{info}{url}")
     return "\n\n".join(lines)
 

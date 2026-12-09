@@ -131,6 +131,7 @@ class _InMemoryAsyncDB:
 class _FakeWhatsAppClient:
     def __init__(self) -> None:
         self.sent: list[dict[str, str]] = []
+        self.typing_calls: list[dict[str, str]] = []
 
     async def send_text_message(
         self, *, phone_number_id: str, access_token: str, to_phone: str, body: str
@@ -139,6 +140,14 @@ class _FakeWhatsAppClient:
             {"phone_number_id": phone_number_id, "to_phone": to_phone, "body": body}
         )
         return f"wamid.out.{len(self.sent)}"
+
+    async def send_typing_indicator(
+        self, *, phone_number_id: str, access_token: str, message_id: str
+    ) -> bool:
+        self.typing_calls.append(
+            {"phone_number_id": phone_number_id, "message_id": message_id}
+        )
+        return True
 
 
 def _make_tenant(*, mode: AutomationMode = AutomationMode.AUTOPILOT) -> Tenant:
@@ -270,6 +279,9 @@ def test_webhook_post_autopilot_flow_and_deduplication() -> None:
     assert body1["outcomes"][0]["delivered"] is True
     assert len(fake_wa.sent) == 1
     assert "₹1500" in fake_wa.sent[0]["body"]
+    assert fake_wa.typing_calls == [
+        {"phone_number_id": "7794189252778687", "message_id": "wamid.dup.1"}
+    ]
 
     # Duplicate webhook with identical wamid is idempotently deduplicated
     second = client.post("/api/webhooks/whatsapp", content=raw, headers=headers)
@@ -326,6 +338,7 @@ def test_webhook_post_draft_mode_does_not_send_to_whatsapp() -> None:
     assert resp.json()["outcomes"][0]["delivered"] is False
     assert resp.json()["outcomes"][0]["mode"] == "draft"
     assert len(fake_wa.sent) == 0
+    assert len(fake_wa.typing_calls) == 0
 
 
 @pytest.mark.asyncio
@@ -349,3 +362,32 @@ async def test_embedded_signup_code_exchange_and_subscription() -> None:
     assert res.waba_id == "waba_123"
     assert res.phone_number_id == "phone_456"
     assert res.subscribed_webhook is True
+
+
+@pytest.mark.asyncio
+async def test_send_typing_indicator_posts_read_and_typing_payload() -> None:
+    captured: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["auth"] = request.headers.get("Authorization")
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(200, json={"success": True})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        client = WhatsAppCloudClient(settings=_test_settings(), http_client=http_client)
+        ok = await client.send_typing_indicator(
+            phone_number_id="phone_456",
+            access_token="EAAB_perm_token",
+            message_id="wamid.inbound.001",
+        )
+
+    assert ok is True
+    assert captured["url"].endswith("/phone_456/messages")
+    assert captured["auth"] == "Bearer EAAB_perm_token"
+    assert captured["body"] == {
+        "messaging_product": "whatsapp",
+        "status": "read",
+        "message_id": "wamid.inbound.001",
+        "typing_indicator": {"type": "text"},
+    }

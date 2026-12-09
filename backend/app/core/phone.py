@@ -46,4 +46,6 @@ def effective_contact_phone(lead: _LeadLike) -> str | None:
     session_key = (lead.customer_phone or "").strip()
     if session_key.startswith("+") and _E164_RE.match(session_key):
         return session_key
+    if session_key.isdigit() and 8 <= len(session_key) <= 15:
+        return f"+{session_key}"
     return None

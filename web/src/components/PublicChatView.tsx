@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { safeUrl } from "@/lib/safeUrl";
 import { Linkify } from "@/components/chat/Linkify";
+import { FormattedChatText } from "@/components/chat/FormattedChatText";
 import { AttachmentCards } from "@/components/chat/AttachmentCards";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -786,12 +787,12 @@ export function PublicChatView({
                 className={`flex flex-col ${isCustomer ? "items-end" : "items-start"}`}
               >
                 <div
-                  className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-[15px] leading-snug whitespace-pre-wrap shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${
+                  className={`max-w-[82%] rounded-2xl px-3.5 py-2.5 text-[15px] shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${
                     isCustomer
-                      ? "rounded-br-[4px] bg-[#1B4332] text-white"
+                      ? "rounded-br-[4px] bg-[#1B4332] leading-snug whitespace-pre-wrap text-white"
                       : msg.sender === "owner"
-                        ? "rounded-bl-[4px] bg-[#FFF4EE] text-[#1F1C18]"
-                        : "rounded-bl-[4px] bg-white text-[#1F1C18]"
+                        ? "rounded-bl-[4px] bg-[#FFF4EE] leading-relaxed text-[#1F1C18]"
+                        : "rounded-bl-[4px] bg-white leading-relaxed text-[#1F1C18]"
                   }`}
                 >
                   {msg.sender === "owner" && (
@@ -799,7 +800,11 @@ export function PublicChatView({
                       Team member
                     </p>
                   )}
-                  <Linkify text={msg.content} />
+                  {isCustomer ? (
+                    <Linkify text={msg.content} />
+                  ) : (
+                    <FormattedChatText text={msg.content} />
+                  )}
                   <AttachmentCards attachments={msg.attachments} />
                   <span
                     className={`mt-1 block text-right text-[10px] leading-none ${

@@ -235,6 +235,22 @@ async def receive_whatsapp_webhook(
         db.add(inbound_row)
         await db.flush()
 
+        # 4b. Show WhatsApp typing indicator immediately in AUTOPILOT mode (fail-soft)
+        if (
+            tenant.automation_mode == AutomationMode.AUTOPILOT
+            and tenant.whatsapp_phone_id
+            and tenant.whatsapp_access_token
+            and hasattr(wa_client, "send_typing_indicator")
+        ):
+            try:
+                await wa_client.send_typing_indicator(
+                    phone_number_id=tenant.whatsapp_phone_id,
+                    access_token=decrypt_token(tenant.whatsapp_access_token, settings),
+                    message_id=inbound.whatsapp_msg_id,
+                )
+            except Exception as exc:  # noqa: BLE001 - never block reply on typing indicator failure
+                logger.warning("WhatsApp typing indicator failed (non-fatal): %s", exc)
+
         # 5. Run deterministic multi-agent orchestrator
         async def _escalation_hook(t: Tenant, l: Lead, reason: str) -> None:
             if t.automation_mode != AutomationMode.AUTOPILOT:

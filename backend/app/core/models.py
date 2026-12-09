@@ -817,3 +817,41 @@ class OAuthAuthCode(Base):
     __table_args__ = (
         Index("idx_oauth_auth_codes_tenant_exp", "tenant_id", "expires_at"),
     )
+
+
+class SemanticAnswerCache(Base):
+    """Tenant-scoped L2 pgvector cache for approved FAQ/pricing RAG responses."""
+
+    __tablename__ = "semantic_answer_cache"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    language: Mapped[str] = mapped_column(Text, nullable=False)
+    variant: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    chunk_fingerprint: Mapped[str] = mapped_column(Text, nullable=False)
+    extracted_service: Mapped[str | None] = mapped_column(Text, nullable=True)
+    normalized_query: Mapped[str] = mapped_column(Text, nullable=False)
+    query_embedding: Mapped[list[float]] = mapped_column(Vector(768), nullable=False)
+    response_json: Mapped[str] = mapped_column(Text, nullable=False)
+    hit_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    last_hit_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        Index(
+            "idx_semantic_cache_lookup",
+            "tenant_id",
+            "language",
+            "variant",
+            "chunk_fingerprint",
+        ),
+    )

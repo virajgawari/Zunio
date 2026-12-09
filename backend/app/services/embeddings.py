@@ -10,6 +10,7 @@ from typing import Literal
 
 from google import genai
 from google.genai import types
+import httpx
 
 from app.core.config import get_settings
 from app.services.usage import record_usage
@@ -47,9 +48,17 @@ class EmbeddingService:
         output_dim: int | None = None,
     ) -> None:
         settings = get_settings()
-        self.api_key = api_key if api_key is not None else settings.gemini_api_key
-        self.model = model or settings.gemini_embedding_model
-        self.output_dim = output_dim or settings.gemini_embedding_dim
+        self.provider = (settings.embedding_provider or "gemini").strip().lower()
+        if self.provider == "openai":
+            self.api_key = api_key if api_key is not None else settings.openai_api_key
+            self.model = model or settings.openai_embedding_model
+            self.output_dim = output_dim or settings.openai_embedding_dim
+            self.openai_base_url = settings.openai_base_url
+        else:
+            self.api_key = api_key if api_key is not None else settings.gemini_api_key
+            self.model = model or settings.gemini_embedding_model
+            self.output_dim = output_dim or settings.gemini_embedding_dim
+            self.openai_base_url = settings.openai_base_url
         self._client: genai.Client | None = None
         self._query_cache: OrderedDict[str, list[float]] = OrderedDict()
 
@@ -106,12 +115,46 @@ class EmbeddingService:
             )
         return vectors
 
+    async def _embed_openai(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        if not self.api_key or self.api_key.startswith("your-"):
+            raise RuntimeError("OPENAI_API_KEY is not configured for embeddings.")
+        url = f"{self.openai_base_url.rstrip('/')}/embeddings"
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": self.model,
+            "input": texts,
+            "dimensions": self.output_dim,
+        }
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.post(url, headers=headers, json=payload)
+        if resp.status_code >= 400:
+            raise RuntimeError(f"OpenAI embeddings HTTP {resp.status_code}: {resp.text[:300]}")
+        body = resp.json()
+        data = sorted(body.get("data") or [], key=lambda item: int(item.get("index", 0)))
+        if len(data) != len(texts):
+            raise RuntimeError(
+                f"Embedding count mismatch: sent {len(texts)}, received {len(data)}."
+            )
+        result: list[list[float]] = []
+        for item in data:
+            values = [float(v) for v in (item.get("embedding") or [])]
+            validate_embedding_dim(values, self.output_dim)
+            result.append(_l2_normalize(values))
+        return result
+
     async def _embed_with_retry(
         self, texts: list[str], task_type: EmbeddingTaskType
     ) -> list[list[float]]:
         """Retry rate-limit (429 / quota) errors with exponential backoff."""
         for attempt in range(EMBED_MAX_RETRIES + 1):
             try:
+                if self.provider == "openai":
+                    return await self._embed_openai(texts)
                 return await asyncio.to_thread(self._embed_sync, texts, task_type)
             except Exception as exc:
                 msg = str(exc).lower()
@@ -133,7 +176,7 @@ class EmbeddingService:
         except Exception as exc:
             await record_usage(
                 kind="embedding",
-                provider="gemini",
+                provider=self.provider,
                 model=self.model,
                 prompt_tokens=approx_tokens,
                 units=len(texts),
@@ -145,13 +188,20 @@ class EmbeddingService:
         if texts:
             await record_usage(
                 kind="embedding",
-                provider="gemini",
+                provider=self.provider,
                 model=self.model,
                 prompt_tokens=approx_tokens,
                 units=len(texts),
                 latency_ms=int((time.monotonic() - started) * 1000),
             )
         return vectors
+
+    def get_cached_query_embedding(self, query: str) -> list[float] | None:
+        key = query.strip()
+        cached = self._query_cache.get(key)
+        if cached is not None:
+            self._query_cache.move_to_end(key)
+        return cached
 
     async def embed_query(self, query: str) -> list[float]:
         key = query.strip()
@@ -185,3 +235,7 @@ async def embed_texts(
 
 async def embed_query(query: str) -> list[float]:
     return await get_embedding_service().embed_query(query)
+
+
+def get_cached_query_embedding(query: str) -> list[float] | None:
+    return get_embedding_service().get_cached_query_embedding(query)

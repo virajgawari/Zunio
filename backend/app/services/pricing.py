@@ -12,6 +12,11 @@ from decimal import Decimal
 # (input USD per 1M tokens, output USD per 1M tokens), matched by model-name prefix.
 # Longest matching prefix wins. Free-tier models are 0.
 LLM_PRICES_PER_MILLION: dict[str, tuple[float, float]] = {
+    "gpt-5-nano": (0.05, 0.40),
+    "gpt-5-mini": (0.25, 2.00),
+    "gpt-4.1-nano": (0.10, 0.40),
+    "gpt-4.1-mini": (0.40, 1.60),
+    "openai": (0.25, 2.00),
     "gemini-3.5-flash-lite": (0.10, 0.40),
     "gemini-3.8-flash": (0.30, 1.20),
     "gemini": (0.30, 1.20),
@@ -24,6 +29,7 @@ LLM_PRICES_PER_MILLION: dict[str, tuple[float, float]] = {
 FALLBACK_LLM_PRICE_PER_MILLION: tuple[float, float] = (0.30, 0.30)
 
 EMBEDDING_USD_PER_MILLION_TOKENS = 0.15
+OPENAI_EMBEDDING_USD_PER_MILLION_TOKENS = 0.02
 
 # Flat per-unit costs. WhatsApp: blended utility-template estimate; customer-initiated
 # replies inside the 24h window are free, so this is an upper bound. Email: Resend.
@@ -57,7 +63,13 @@ def compute_cost_usd(
         in_price, out_price = _llm_price(provider, model)
         cost = (prompt_tokens * in_price + completion_tokens * out_price) / 1_000_000
     elif kind == "embedding":
-        cost = (prompt_tokens / 1_000_000) * EMBEDDING_USD_PER_MILLION_TOKENS
+        emb_price = (
+            OPENAI_EMBEDDING_USD_PER_MILLION_TOKENS
+            if provider == "openai"
+            or (model or "").lower().startswith("text-embedding-3-small")
+            else EMBEDDING_USD_PER_MILLION_TOKENS
+        )
+        cost = (prompt_tokens / 1_000_000) * emb_price
     elif kind == "whatsapp_send":
         cost = units * WHATSAPP_SEND_USD
     elif kind == "email":
