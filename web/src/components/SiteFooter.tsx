@@ -84,7 +84,7 @@ export function SiteFooter() {
             © {new Date().getFullYear()} {SITE.legalName}. All rights reserved.
           </p>
           <p>
-            {SITE.address} · {SITE.supportEmail} · {SITE.supportPhone}
+            {SITE.supportEmail} · {SITE.supportPhone}
           </p>
         </div>
       </div>

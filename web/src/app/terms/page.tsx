@@ -85,8 +85,6 @@ export default function TermsPage() {
         <p className="mt-2">
           Operated by: {SITE.legalName}
           <br />
-          Registered address: {SITE.address}
-          <br />
           Email:{" "}
           {SITE.supportEmail ? (
             <a href={`mailto:${SITE.supportEmail}`} className="underline">

@@ -112,8 +112,6 @@ export default function PrivacyPage() {
           </a>
           <br />
           Grievance officer: {SITE.grievanceOfficer}
-          <br />
-          Registered address: {SITE.address}
         </p>
       </TrustSection>
     </TrustPage>
